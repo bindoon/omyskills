@@ -1,0 +1,114 @@
+// ─── Recording Session ──────────────────────────────────────────────────────
+
+export type RecordingStatus = 'idle' | 'recording' | 'processing' | 'complete' | 'error'
+
+export interface RecordingSession {
+  id: string            // e.g. "2026-03-29_14-30_zhoushan-data"
+  title: string
+  startTime: number     // Unix ms
+  endTime?: number      // Unix ms
+  durationMs?: number
+  status: RecordingStatus
+  directoryPath: string
+  errorMessage?: string
+}
+
+// ─── Event Log ──────────────────────────────────────────────────────────────
+
+export type EventType = 'url-change' | 'window-change' | 'file-created' | 'file-modified' | 'file-deleted'
+
+export interface BaseEvent {
+  timestamp: number   // ms relative to recording start
+  type: EventType
+}
+
+export interface UrlChangeEvent extends BaseEvent {
+  type: 'url-change'
+  data: {
+    url: string
+    title: string
+    browser: string
+    previousUrl?: string
+  }
+}
+
+export interface WindowChangeEvent extends BaseEvent {
+  type: 'window-change'
+  data: {
+    appName: string
+    windowTitle: string
+    previousApp?: string
+  }
+}
+
+export interface FileEvent extends BaseEvent {
+  type: 'file-created' | 'file-modified' | 'file-deleted'
+  data: {
+    filename: string
+    path: string
+    size?: number
+  }
+}
+
+export type RecordingEvent = UrlChangeEvent | WindowChangeEvent | FileEvent
+
+// ─── Keyframe ────────────────────────────────────────────────────────────────
+
+export type KeyframeTrigger = 'visual' | 'event' | 'fallback'
+
+export interface Keyframe {
+  filename: string        // e.g. "0042.jpg" in analysis/ dir
+  timestamp: number       // ms relative to recording start
+  diffScore: number       // 0-1 pixel diff ratio vs previous frame
+  triggerType: KeyframeTrigger
+  eventRef?: string       // optional: the event that triggered this keyframe
+}
+
+// ─── Transcript ───────────────────────────────────────────────────────────────
+
+export interface TranscriptSegment {
+  startTime: number   // ms relative to recording start
+  endTime: number     // ms relative to recording start
+  text: string
+  confidence?: number
+}
+
+export interface Transcript {
+  segments: TranscriptSegment[]
+  language?: string
+}
+
+// ─── Analysis Progress ───────────────────────────────────────────────────────
+
+export type AnalysisStage =
+  | 'extracting-frames'
+  | 'selecting-keyframes'
+  | 'transcribing-audio'
+  | 'analyzing-frames'
+  | 'generating-timeline'
+  | 'complete'
+  | 'error'
+
+export interface AnalysisProgress {
+  sessionId: string
+  stage: AnalysisStage
+  stageProgress?: number    // 0-100
+  stageCurrent?: number
+  stageTotal?: number
+  message: string
+  error?: string
+}
+
+// ─── IPC Payload Types ───────────────────────────────────────────────────────
+
+export interface StartRecordingPayload {
+  title?: string
+  sourceId: string        // desktopCapturer source ID
+  captureAudio: boolean
+}
+
+export interface StopRecordingResult {
+  sessionId: string
+  videoPath: string
+  audioPath?: string
+}

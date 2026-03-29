@@ -1,0 +1,244 @@
+.recording-page {
+  padding: 32px;
+  max-width: 800px;
+}
+
+.page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 24px;
+}
+
+.page-header h2 {
+  font-size: 22px;
+  font-weight: 600;
+  color: #1d1d1f;
+  margin: 0;
+}
+
+.btn-icon {
+  background: none;
+  border: none;
+  font-size: 18px;
+  cursor: pointer;
+  color: #8e8e93;
+  padding: 4px 8px;
+  border-radius: 6px;
+  transition: background 0.15s, color 0.15s;
+}
+
+.btn-icon:hover { background: #e5e5ea; color: #1d1d1f; }
+
+.settings-panel {
+  background: #f5f5f7;
+  border-radius: 10px;
+  padding: 16px 20px;
+  margin-bottom: 24px;
+}
+
+.warn-msg {
+  color: #ff9500;
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+
+.recording-page h2 {
+  font-size: 22px;
+  font-weight: 600;
+  margin-bottom: 24px;
+  color: #1d1d1f;
+}
+
+.form-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 24px;
+}
+
+.form-row label {
+  font-size: 13px;
+  font-weight: 500;
+  color: #6e6e73;
+}
+
+.form-row input {
+  padding: 10px 12px;
+  border: 1px solid #d2d2d7;
+  border-radius: 8px;
+  font-size: 15px;
+  width: 100%;
+  max-width: 400px;
+  outline: none;
+  background: #fff;
+}
+
+.form-row input:focus {
+  border-color: #0a84ff;
+}
+
+.btn-primary {
+  padding: 12px 28px;
+  background: #0a84ff;
+  color: #fff;
+  border: none;
+  border-radius: 10px;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.btn-primary:hover { background: #0077ed; }
+
+.btn-stop {
+  padding: 14px 36px;
+  background: #ff3b30;
+  color: #fff;
+  border: none;
+  border-radius: 10px;
+  font-size: 18px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.btn-stop:hover { background: #e0352a; }
+
+.btn-secondary {
+  padding: 10px 20px;
+  background: #e5e5ea;
+  color: #1d1d1f;
+  border: none;
+  border-radius: 8px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.hint {
+  margin-top: 16px;
+  font-size: 13px;
+  color: #8e8e93;
+  line-height: 1.5;
+}
+
+.error-msg {
+  color: #ff3b30;
+  font-size: 13px;
+  margin-bottom: 12px;
+}
+
+/* Source selection */
+.source-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.source-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border: 2px solid transparent;
+  border-radius: 10px;
+  background: #fff;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.source-card:hover {
+  border-color: #0a84ff;
+  box-shadow: 0 2px 8px rgba(10, 132, 255, 0.15);
+}
+
+.source-card img {
+  width: 100%;
+  border-radius: 6px;
+  aspect-ratio: 16/9;
+  object-fit: cover;
+  background: #000;
+}
+
+.source-card span {
+  font-size: 12px;
+  color: #3c3c43;
+  text-align: center;
+}
+
+/* Recording active */
+.recording-active {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 60vh;
+  gap: 24px;
+}
+
+.recording-indicator {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.rec-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ff3b30;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.5; transform: scale(0.85); }
+}
+
+.rec-label {
+  font-size: 16px;
+  font-weight: 600;
+  color: #ff3b30;
+  letter-spacing: 0.05em;
+}
+
+.elapsed-time {
+  font-size: 56px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 200;
+  color: #1d1d1f;
+  letter-spacing: 0.02em;
+}
+
+/* Processing */
+.processing {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 60vh;
+  gap: 16px;
+}
+
+.progress-stage {
+  font-size: 15px;
+  color: #3c3c43;
+}
+
+.progress-bar {
+  width: 320px;
+  height: 6px;
+  background: #e5e5ea;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  background: #0a84ff;
+  border-radius: 3px;
+  transition: width 0.4s ease;
+}

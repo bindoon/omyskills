@@ -1,0 +1,83 @@
+import { app } from 'electron'
+import { join } from 'path'
+import { mkdir, access } from 'fs/promises'
+import { constants } from 'fs'
+
+export function getDataRoot(): string {
+  // ~/OMySkills/ on all platforms
+  return join(app.getPath('home'), 'OMySkills')
+}
+
+export function getRecordingsDir(): string {
+  return join(getDataRoot(), 'recordings')
+}
+
+export function getSessionDir(sessionId: string): string {
+  return join(getRecordingsDir(), sessionId)
+}
+
+export function getSessionAnalysisDir(sessionId: string): string {
+  return join(getSessionDir(sessionId), 'analysis')
+}
+
+export function getSessionVideoPath(sessionId: string): string {
+  return join(getSessionDir(sessionId), 'recording.webm')
+}
+
+export function getSessionAudioPath(sessionId: string): string {
+  return join(getSessionDir(sessionId), 'audio.webm')
+}
+
+export function getSessionEventLogPath(sessionId: string): string {
+  return join(getSessionDir(sessionId), 'events.jsonl')
+}
+
+export function getSessionTranscriptPath(sessionId: string): string {
+  return join(getSessionDir(sessionId), 'analysis', 'transcript.json')
+}
+
+export function getSessionKeyframesManifestPath(sessionId: string): string {
+  return join(getSessionDir(sessionId), 'analysis', 'keyframes.json')
+}
+
+export function getSessionTimelinePath(sessionId: string): string {
+  return join(getSessionDir(sessionId), 'analysis', 'timeline.md')
+}
+
+export function getSessionKeyframesDir(sessionId: string): string {
+  return join(getSessionDir(sessionId), 'analysis', 'keyframes')
+}
+
+export async function ensureDataDirectories(): Promise<void> {
+  for (const dir of [getDataRoot(), getRecordingsDir()]) {
+    try {
+      await access(dir, constants.F_OK)
+    } catch {
+      await mkdir(dir, { recursive: true })
+    }
+  }
+}
+
+export async function createSessionDirectories(sessionId: string): Promise<void> {
+  for (const dir of [
+    getSessionDir(sessionId),
+    getSessionAnalysisDir(sessionId),
+    getSessionKeyframesDir(sessionId)
+  ]) {
+    await mkdir(dir, { recursive: true })
+  }
+}
+
+export function generateSessionId(title?: string): string {
+  const now = new Date()
+  const datePart = now.toISOString().slice(0, 16).replace('T', '_').replace(':', '-')
+  const slug = title
+    ? title
+        .toLowerCase()
+        .replace(/[\u4e00-\u9fff]/g, '')   // strip CJK inline (handled separately by title logic)
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '')
+        .slice(0, 40) || 'recording'
+    : 'recording'
+  return `${datePart}_${slug}`
+}

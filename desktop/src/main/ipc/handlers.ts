@@ -1,0 +1,229 @@
+import { IpcMain, shell } from 'electron'
+import { readFile, writeFile } from 'fs/promises'
+import { existsSync } from 'fs'
+import { IPC } from '@shared/ipc-channels'
+import type { StartRecordingPayload, StopRecordingResult } from '@shared/types'
+import {
+  getScreenSources,
+  checkPermissions
+} from '../recording/screen-recorder'
+import { EventCollector } from '../recording/event-collector'
+import {
+  generateSessionId,
+  createSessionDirectories,
+  getSessionVideoPath,
+  getSessionAudioPath,
+  getSessionTimelinePath,
+  getSessionKeyframesManifestPath,
+  getSessionEventLogPath
+} from '../storage/file-store'
+import {
+  createSession,
+  updateSessionOnStop,
+  updateSessionStatus,
+  updateSessionTitle,
+  getSession,
+  listSessions,
+  deleteSession
+} from '../storage/database'
+import { runAnalysis } from '../analysis/pipeline'
+
+// Active recording state
+interface ActiveRecording {
+  sessionId: string
+  baseTimestamp: number
+  eventCollector: EventCollector
+}
+
+let activeRecording: ActiveRecording | null = null
+
+export function registerIpcHandlers(ipcMain: IpcMain): void {
+  // ── Screen sources ────────────────────────────────────────────────────────
+  ipcMain.handle(IPC.GET_SOURCES, async () => {
+    return getScreenSources()
+  })
+
+  // ── Permissions ───────────────────────────────────────────────────────────
+  ipcMain.handle(IPC.CHECK_PERMISSIONS, () => {
+    return checkPermissions()
+  })
+
+  ipcMain.handle(IPC.OPEN_PERMISSIONS, () => {
+    if (process.platform === 'darwin') {
+      shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture')
+    }
+  })
+
+  // ── Recording: start ──────────────────────────────────────────────────────
+  ipcMain.handle(IPC.START_RECORDING, async (_event, payload: StartRecordingPayload) => {
+    const sessionId = generateSessionId(payload.title)
+    await createSessionDirectories(sessionId)
+
+    const baseTimestamp = Date.now()
+    const eventCollector = new EventCollector(sessionId, baseTimestamp)
+    eventCollector.start()
+
+    createSession({
+      id: sessionId,
+      title: payload.title || '',
+      startTime: baseTimestamp,
+      status: 'recording',
+      directoryPath: ''   // updated after stop
+    })
+
+    activeRecording = { sessionId, baseTimestamp, eventCollector }
+
+    return { sessionId, baseTimestamp }
+  })
+
+  // ── Set base timestamp from renderer (after streams are opened) ───────────
+  ipcMain.handle('recording:set-base-timestamp', (_event, { sessionId, baseTimestamp }: { sessionId: string; baseTimestamp: number }) => {
+    if (activeRecording?.sessionId === sessionId) {
+      activeRecording.baseTimestamp = baseTimestamp
+      activeRecording.eventCollector['baseTimestamp'] = baseTimestamp
+    }
+  })
+
+  // ── Recording: stop ───────────────────────────────────────────────────────
+  ipcMain.handle(IPC.STOP_RECORDING, async (_event, payload: {
+    sessionId: string
+    videoBuffer: ArrayBuffer
+    audioBuffer?: ArrayBuffer | null
+    endTimestamp: number
+  }) => {
+    const { sessionId, videoBuffer, audioBuffer, endTimestamp } = payload
+
+    if (activeRecording?.sessionId === sessionId) {
+      activeRecording.eventCollector.stop()
+      activeRecording = null
+    }
+
+    // Save video file
+    const videoPath = getSessionVideoPath(sessionId)
+    await writeFile(videoPath, Buffer.from(videoBuffer))
+
+    // Save audio file (if present)
+    let audioPath: string | undefined
+    if (audioBuffer && audioBuffer.byteLength > 0) {
+      audioPath = getSessionAudioPath(sessionId)
+      await writeFile(audioPath, Buffer.from(audioBuffer))
+    }
+
+    const session = getSession(sessionId)
+    const durationMs = endTimestamp - (session?.startTime ?? endTimestamp)
+    updateSessionOnStop(sessionId, endTimestamp, durationMs)
+
+    const result: StopRecordingResult = { sessionId, videoPath, audioPath }
+    return result
+  })
+
+  ipcMain.handle(IPC.GET_RECORDING_STATUS, () => {
+    if (!activeRecording) return null
+    return { sessionId: activeRecording.sessionId, baseTimestamp: activeRecording.baseTimestamp }
+  })
+
+  // ── Analysis ──────────────────────────────────────────────────────────────
+  ipcMain.handle(IPC.START_ANALYSIS, async (event, payload: {
+    sessionId: string
+    llmApiKey: string
+    whisperApiKey: string
+    llmBaseUrl?: string
+    whisperBaseUrl?: string
+  }) => {
+    const { sessionId, llmApiKey, whisperApiKey, llmBaseUrl, whisperBaseUrl } = payload
+    const session = getSession(sessionId)
+    if (!session) throw new Error(`Session ${sessionId} not found`)
+
+    // Auto-generate title if empty using first URL from event log (task 7.3)
+    let title = session.title
+    if (!title) {
+      title = await autoGenerateTitle(sessionId, session.startTime)
+      updateSessionTitle(sessionId, title)
+    }
+
+    const sender = event.sender
+    updateSessionStatus(sessionId, 'processing')
+
+    // Run analysis asynchronously
+    runAnalysis({
+      sessionId,
+      sessionTitle: title,
+      durationMs: session.durationMs ?? 0,
+      config: { llmApiKey, whisperApiKey, llmBaseUrl, whisperBaseUrl },
+      onProgress: (progress) => {
+        if (!sender.isDestroyed()) {
+          sender.send(IPC.ANALYSIS_PROGRESS, progress)
+        }
+      }
+    })
+      .then(() => {
+        updateSessionStatus(sessionId, 'complete')
+        if (!sender.isDestroyed()) sender.send(IPC.ANALYSIS_PROGRESS, {
+          sessionId, stage: 'complete', message: 'Analysis complete!'
+        })
+      })
+      .catch((err) => {
+        updateSessionStatus(sessionId, 'error', err.message)
+        if (!sender.isDestroyed()) sender.send(IPC.ANALYSIS_PROGRESS, {
+          sessionId, stage: 'error', message: err.message, error: err.message
+        })
+      })
+
+    return { started: true }
+  })
+
+  // ── Sessions ──────────────────────────────────────────────────────────────
+  ipcMain.handle(IPC.LIST_SESSIONS, () => listSessions())
+  ipcMain.handle(IPC.GET_SESSION, (_event, id: string) => getSession(id))
+  ipcMain.handle(IPC.DELETE_SESSION, (_event, id: string) => deleteSession(id))
+  ipcMain.handle(IPC.UPDATE_SESSION_TITLE, (_event, { id, title }: { id: string; title: string }) => {
+    updateSessionTitle(id, title)
+  })
+
+  // ── Timeline ──────────────────────────────────────────────────────────────
+  ipcMain.handle(IPC.GET_TIMELINE, async (_event, sessionId: string) => {
+    const path = getSessionTimelinePath(sessionId)
+    if (!existsSync(path)) return null
+    return readFile(path, 'utf-8')
+  })
+
+  ipcMain.handle(IPC.SAVE_TIMELINE, async (_event, { sessionId, content }: { sessionId: string; content: string }) => {
+    const path = getSessionTimelinePath(sessionId)
+    await writeFile(path, content)
+  })
+
+  ipcMain.handle(IPC.GET_KEYFRAMES, async (_event, sessionId: string) => {
+    const manifestPath = getSessionKeyframesManifestPath(sessionId)
+    if (!existsSync(manifestPath)) return []
+    const data = await readFile(manifestPath, 'utf-8')
+    return JSON.parse(data)
+  })
+
+  // ── Shell ─────────────────────────────────────────────────────────────────
+  ipcMain.handle(IPC.OPEN_DIRECTORY, (_event, dirPath: string) => {
+    shell.openPath(dirPath)
+  })
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+async function autoGenerateTitle(sessionId: string, startTime: number): Promise<string> {
+  const logPath = getSessionEventLogPath(sessionId)
+  try {
+    const lines = (await readFile(logPath, 'utf-8')).split('\n').filter(Boolean)
+    for (const line of lines) {
+      const event = JSON.parse(line)
+      if (event.type === 'url-change' && event.data?.url) {
+        const hostname = new URL(event.data.url).hostname
+        const date = new Date(startTime).toISOString().slice(0, 10)
+        return `${hostname} - ${date}`
+      }
+      if (event.type === 'window-change' && event.data?.appName) {
+        const date = new Date(startTime).toISOString().slice(0, 10)
+        return `${event.data.appName} - ${date}`
+      }
+    }
+  } catch { /* no event log */ }
+
+  return `Recording - ${new Date(startTime).toISOString().slice(0, 16).replace('T', ' ')}`
+}
