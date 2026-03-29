@@ -1,8 +1,13 @@
 import { useState, useEffect } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { IPC } from '@shared/ipc-channels'
-import type { Keyframe } from '@shared/types'
+import type { Keyframe, RecordingSession } from '@shared/types'
 import './TimelinePage.css'
+
+interface SessionAsset {
+  mimeType: string
+  data: Uint8Array
+}
 
 export default function TimelinePage(): JSX.Element {
   const { sessionId } = useParams<{ sessionId: string }>()
@@ -12,18 +17,77 @@ export default function TimelinePage(): JSX.Element {
   const [editContent, setEditContent] = useState('')
   const [keyframes, setKeyframes] = useState<Keyframe[]>([])
   const [saving, setSaving] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [session, setSession] = useState<RecordingSession | null>(null)
+  const [videoUrl, setVideoUrl] = useState<string | null>(null)
+  const [audioUrl, setAudioUrl] = useState<string | null>(null)
+  const [keyframeUrls, setKeyframeUrls] = useState<Record<string, string>>({})
 
   useEffect(() => {
     if (!sessionId) return
     Promise.all([
       window.api.invoke(IPC.GET_TIMELINE, sessionId) as Promise<string | null>,
-      window.api.invoke(IPC.GET_KEYFRAMES, sessionId) as Promise<Keyframe[]>
-    ]).then(([md, kfs]) => {
+      window.api.invoke(IPC.GET_KEYFRAMES, sessionId) as Promise<Keyframe[]>,
+      window.api.invoke(IPC.GET_SESSION, sessionId) as Promise<RecordingSession | null>
+    ]).then(([md, kfs, sessionRecord]) => {
       setMarkdown(md)
       setEditContent(md ?? '')
       setKeyframes(kfs ?? [])
+      setSession(sessionRecord)
+      setLoading(false)
     })
   }, [sessionId])
+
+  useEffect(() => {
+    if (!sessionId) return
+    const activeSessionId = sessionId
+    let cancelled = false
+    const objectUrls: string[] = []
+
+    async function loadAssets(): Promise<void> {
+      const [videoAsset, audioAsset, keyframeAssets] = await Promise.all([
+        loadSessionAsset(activeSessionId, 'recording.webm'),
+        loadSessionAsset(activeSessionId, 'audio.webm'),
+        Promise.all(
+          keyframes.map(async (kf) => ({
+            filename: kf.filename,
+            asset: await loadSessionAsset(activeSessionId, `analysis/keyframes/${kf.filename}`)
+          }))
+        )
+      ])
+
+      if (cancelled) {
+        for (const keyframeAsset of keyframeAssets) {
+          if (keyframeAsset.asset?.url) URL.revokeObjectURL(keyframeAsset.asset.url)
+        }
+        if (videoAsset?.url) URL.revokeObjectURL(videoAsset.url)
+        if (audioAsset?.url) URL.revokeObjectURL(audioAsset.url)
+        return
+      }
+
+      if (videoAsset?.url) objectUrls.push(videoAsset.url)
+      if (audioAsset?.url) objectUrls.push(audioAsset.url)
+      keyframeAssets.forEach((item) => { if (item.asset?.url) objectUrls.push(item.asset.url) })
+
+      setVideoUrl(videoAsset?.url ?? null)
+      setAudioUrl(audioAsset?.url ?? null)
+      setKeyframeUrls(Object.fromEntries(
+        keyframeAssets
+          .filter((item) => item.asset?.url)
+          .map((item) => [item.filename, item.asset!.url])
+      ))
+    }
+
+    void loadAssets()
+
+    return () => {
+      cancelled = true
+      objectUrls.forEach((url) => URL.revokeObjectURL(url))
+      setVideoUrl(null)
+      setAudioUrl(null)
+      setKeyframeUrls({})
+    }
+  }, [sessionId, keyframes])
 
   async function handleSave(): Promise<void> {
     if (!sessionId) return
@@ -34,7 +98,7 @@ export default function TimelinePage(): JSX.Element {
     setSaving(false)
   }
 
-  if (!markdown) {
+  if (loading) {
     return (
       <div className="timeline-page">
         <p className="loading">加载时间线中...</p>
@@ -47,6 +111,11 @@ export default function TimelinePage(): JSX.Element {
       <div className="timeline-toolbar">
         <button className="btn-back" onClick={() => navigate(-1)}>← 返回</button>
         <div className="toolbar-actions">
+          {session?.directoryPath && (
+            <button className="btn-secondary" onClick={() => window.api.invoke(IPC.OPEN_DIRECTORY, session.directoryPath)}>
+              打开文件夹
+            </button>
+          )}
           {editMode ? (
             <>
               <button className="btn-secondary" onClick={() => setEditMode(false)}>取消</button>
@@ -55,17 +124,43 @@ export default function TimelinePage(): JSX.Element {
               </button>
             </>
           ) : (
-            <button className="btn-secondary" onClick={() => { setEditContent(markdown); setEditMode(true) }}>
+            <button className="btn-secondary" onClick={() => { setEditContent(markdown ?? ''); setEditMode(true) }}>
               编辑
             </button>
           )}
         </div>
       </div>
 
+      {(videoUrl || audioUrl) && (
+        <div className="asset-panel">
+          {videoUrl && (
+            <div className="asset-card">
+              <h3>录屏视频</h3>
+              <video className="media-player" controls src={videoUrl} preload="metadata" />
+            </div>
+          )}
+          {audioUrl && (
+            <div className="asset-card">
+              <h3>麦克风音频</h3>
+              <audio className="media-player audio-player" controls src={audioUrl} preload="metadata" />
+            </div>
+          )}
+        </div>
+      )}
+
       {keyframes.length > 0 && (
         <div className="keyframe-strip">
           {keyframes.map((kf) => (
             <div key={kf.filename} className="keyframe-thumb" title={formatTimestamp(kf.timestamp)}>
+              {session?.directoryPath && (
+                keyframeUrls[kf.filename] && (
+                  <img
+                    className="keyframe-image"
+                    src={keyframeUrls[kf.filename]}
+                    alt={kf.filename}
+                  />
+                )
+              )}
               <span className="kf-ts">{formatTimestamp(kf.timestamp)}</span>
             </div>
           ))}
@@ -80,10 +175,19 @@ export default function TimelinePage(): JSX.Element {
           spellCheck={false}
         />
       ) : (
-        <pre className="timeline-content">{markdown}</pre>
+        <pre className="timeline-content">{markdown ?? '本次录制还没有 AI 总结，但原始文件和本地分析结果已经保存。'}</pre>
       )}
     </div>
   )
+}
+
+async function loadSessionAsset(sessionId: string, relativePath: string): Promise<{ url: string; mimeType: string } | null> {
+  const asset = await window.api.invoke(IPC.GET_SESSION_ASSET, { sessionId, relativePath }) as SessionAsset | null
+  if (!asset) return null
+
+  const bytes = asset.data instanceof Uint8Array ? asset.data : new Uint8Array(asset.data as unknown as ArrayBuffer)
+  const blob = new Blob([new Uint8Array(bytes)], { type: asset.mimeType })
+  return { url: URL.createObjectURL(blob), mimeType: asset.mimeType }
 }
 
 function formatTimestamp(ms: number): string {

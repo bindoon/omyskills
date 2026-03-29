@@ -25,6 +25,7 @@ export const IPC = {
   GET_TIMELINE: 'timeline:get',
   SAVE_TIMELINE: 'timeline:save',
   GET_KEYFRAMES: 'timeline:get-keyframes',
+  GET_SESSION_ASSET: 'timeline:get-session-asset',
 
   // Shell
   OPEN_DIRECTORY: 'shell:open-directory',

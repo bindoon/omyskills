@@ -24,6 +24,8 @@ export function useRecorder(): UseRecorderReturn {
   const startTimestamp = useRef<number>(0)
   const elapsedInterval = useRef<ReturnType<typeof setInterval> | null>(null)
   const sessionId = useRef<string>('')
+  const videoStreamRef = useRef<MediaStream | null>(null)
+  const audioStreamRef = useRef<MediaStream | null>(null)
 
   const startRecording = useCallback(async (payload: StartRecordingPayload) => {
     setError(null)
@@ -46,12 +48,14 @@ export function useRecorder(): UseRecorderReturn {
           }
         }
       })
+      videoStreamRef.current = videoStream
 
       // ── Capture microphone audio stream (separate)
       let audioStream: MediaStream | null = null
       if (payload.captureAudio) {
         try {
           audioStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false })
+          audioStreamRef.current = audioStream
         } catch {
           console.warn('Microphone unavailable, recording without audio')
         }
@@ -65,14 +69,28 @@ export function useRecorder(): UseRecorderReturn {
       })
 
       // ── Start video MediaRecorder
-      const vr = new MediaRecorder(videoStream, { mimeType: 'video/webm;codecs=vp8' })
+      const videoMimeType = pickSupportedMimeType([
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=vp8,opus',
+        'video/webm;codecs=vp8',
+        'video/webm'
+      ])
+      const vr = videoMimeType
+        ? new MediaRecorder(videoStream, { mimeType: videoMimeType })
+        : new MediaRecorder(videoStream)
       vr.ondataavailable = (e) => { if (e.data.size > 0) videoChunks.current.push(e.data) }
       vr.start(1000) // collect data every 1s
       videoRecorder.current = vr
 
       // ── Start audio MediaRecorder
       if (audioStream) {
-        const ar = new MediaRecorder(audioStream, { mimeType: 'audio/webm' })
+        const audioMimeType = pickSupportedMimeType([
+          'audio/webm;codecs=opus',
+          'audio/webm'
+        ])
+        const ar = audioMimeType
+          ? new MediaRecorder(audioStream, { mimeType: audioMimeType })
+          : new MediaRecorder(audioStream)
         ar.ondataavailable = (e) => { if (e.data.size > 0) audioChunks.current.push(e.data) }
         ar.start(1000)
         audioRecorder.current = ar
@@ -100,7 +118,8 @@ export function useRecorder(): UseRecorderReturn {
     // ── Stop and collect video
     const videoBlob = await new Promise<Blob>((resolve) => {
       const recorder = videoRecorder.current!
-      recorder.onstop = () => resolve(new Blob(videoChunks.current, { type: 'video/webm' }))
+      recorder.onstop = () => resolve(new Blob(videoChunks.current, { type: recorder.mimeType || 'video/webm' }))
+      if (recorder.state === 'recording') recorder.requestData()
       recorder.stop()
     })
 
@@ -109,10 +128,14 @@ export function useRecorder(): UseRecorderReturn {
     if (audioRecorder.current) {
       audioBlob = await new Promise<Blob>((resolve) => {
         const recorder = audioRecorder.current!
-        recorder.onstop = () => resolve(new Blob(audioChunks.current, { type: 'audio/webm' }))
+        recorder.onstop = () => resolve(new Blob(audioChunks.current, { type: recorder.mimeType || 'audio/webm' }))
+        if (recorder.state === 'recording') recorder.requestData()
         recorder.stop()
       })
     }
+
+    stopTracks(videoStreamRef.current)
+    stopTracks(audioStreamRef.current)
 
     // ── Send blobs to main process as ArrayBuffers
     const videoBuffer = await videoBlob.arrayBuffer()
@@ -127,9 +150,19 @@ export function useRecorder(): UseRecorderReturn {
 
     videoRecorder.current = null
     audioRecorder.current = null
+    videoStreamRef.current = null
+    audioStreamRef.current = null
     setPhase('idle')
     return result
   }, [])
 
   return { phase, elapsedMs, startRecording, stopRecording, error }
+}
+
+function pickSupportedMimeType(candidates: string[]): string | undefined {
+  return candidates.find((mimeType) => MediaRecorder.isTypeSupported(mimeType))
+}
+
+function stopTracks(stream: MediaStream | null): void {
+  stream?.getTracks().forEach((track) => track.stop())
 }

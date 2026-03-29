@@ -11,11 +11,13 @@ import { EventCollector } from '../recording/event-collector'
 import {
   generateSessionId,
   createSessionDirectories,
+  getSessionDir,
   getSessionVideoPath,
   getSessionAudioPath,
   getSessionTimelinePath,
   getSessionKeyframesManifestPath,
-  getSessionEventLogPath
+  getSessionEventLogPath,
+  resolveSessionAssetPath
 } from '../storage/file-store'
 import {
   createSession,
@@ -58,6 +60,7 @@ export function registerIpcHandlers(ipcMain: IpcMain): void {
   ipcMain.handle(IPC.START_RECORDING, async (_event, payload: StartRecordingPayload) => {
     const sessionId = generateSessionId(payload.title)
     await createSessionDirectories(sessionId)
+    const sessionDir = getSessionDir(sessionId)
 
     const baseTimestamp = Date.now()
     const eventCollector = new EventCollector(sessionId, baseTimestamp)
@@ -68,7 +71,7 @@ export function registerIpcHandlers(ipcMain: IpcMain): void {
       title: payload.title || '',
       startTime: baseTimestamp,
       status: 'recording',
-      directoryPath: ''   // updated after stop
+      directoryPath: sessionDir
     })
 
     activeRecording = { sessionId, baseTimestamp, eventCollector }
@@ -94,7 +97,7 @@ export function registerIpcHandlers(ipcMain: IpcMain): void {
     const { sessionId, videoBuffer, audioBuffer, endTimestamp } = payload
 
     if (activeRecording?.sessionId === sessionId) {
-      activeRecording.eventCollector.stop()
+      await activeRecording.eventCollector.stop()
       activeRecording = null
     }
 
@@ -199,6 +202,18 @@ export function registerIpcHandlers(ipcMain: IpcMain): void {
     return JSON.parse(data)
   })
 
+  ipcMain.handle(IPC.GET_SESSION_ASSET, async (_event, payload: { sessionId: string; relativePath: string }) => {
+    const assetPath = resolveSessionAssetPath(payload.sessionId, payload.relativePath)
+    if (!existsSync(assetPath)) return null
+
+    const data = await readFile(assetPath)
+    const mimeType = getMimeTypeForAsset(payload.relativePath)
+    return {
+      mimeType,
+      data: Uint8Array.from(data)
+    }
+  })
+
   // ── Shell ─────────────────────────────────────────────────────────────────
   ipcMain.handle(IPC.OPEN_DIRECTORY, (_event, dirPath: string) => {
     shell.openPath(dirPath)
@@ -226,4 +241,16 @@ async function autoGenerateTitle(sessionId: string, startTime: number): Promise<
   } catch { /* no event log */ }
 
   return `Recording - ${new Date(startTime).toISOString().slice(0, 16).replace('T', ' ')}`
+}
+
+function getMimeTypeForAsset(relativePath: string): string {
+  const lowerPath = relativePath.toLowerCase()
+  if (lowerPath.endsWith('.webm')) {
+    return lowerPath.includes('audio') ? 'audio/webm' : 'video/webm'
+  }
+  if (lowerPath.endsWith('.jpg') || lowerPath.endsWith('.jpeg')) return 'image/jpeg'
+  if (lowerPath.endsWith('.png')) return 'image/png'
+  if (lowerPath.endsWith('.json')) return 'application/json'
+  if (lowerPath.endsWith('.md')) return 'text/markdown'
+  return 'application/octet-stream'
 }

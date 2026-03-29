@@ -1,6 +1,8 @@
 import { join } from 'path'
 import { mkdir } from 'fs/promises'
+import { existsSync } from 'fs'
 import { spawn } from 'child_process'
+import { execFileSync } from 'child_process'
 // @ts-ignore — ffmpeg-static returns path to binary
 import ffmpegPath from 'ffmpeg-static'
 
@@ -16,9 +18,35 @@ export interface ExtractFramesResult {
   durationMs: number
 }
 
+function resolveFfmpegPath(): string | null {
+  if (typeof ffmpegPath === 'string' && ffmpegPath.length > 0 && existsSync(ffmpegPath)) {
+    return ffmpegPath
+  }
+
+  if (process.env['FFMPEG_PATH'] && existsSync(process.env['FFMPEG_PATH'])) {
+    return process.env['FFMPEG_PATH']
+  }
+
+  try {
+    const systemPath = execFileSync('which', ['ffmpeg'], { encoding: 'utf-8' }).trim()
+    if (systemPath && existsSync(systemPath)) {
+      return systemPath
+    }
+  } catch {
+    // no system ffmpeg available
+  }
+
+  return null
+}
+
 export async function extractFrames(opts: ExtractFramesOptions): Promise<ExtractFramesResult> {
   const { inputPath, outputDir, fps = 2 } = opts
   await mkdir(outputDir, { recursive: true })
+
+  const resolvedFfmpegPath = resolveFfmpegPath()
+  if (!resolvedFfmpegPath) {
+    throw new Error('FFmpeg binary not found. Raw recording was saved locally, but keyframe extraction was skipped.')
+  }
 
   const framePattern = join(outputDir, '%05d.jpg')
 
@@ -36,7 +64,7 @@ export async function extractFrames(opts: ExtractFramesOptions): Promise<Extract
       '-y'                     // overwrite
     ]
 
-    const proc = spawn(ffmpegPath as string, args)
+    const proc = spawn(resolvedFfmpegPath, args)
 
     proc.stderr.on('data', (chunk: Buffer) => {
       const text = chunk.toString()

@@ -82,13 +82,20 @@ export class EventCollector {
     this.stream?.write(JSON.stringify(event) + '\n')
   }
 
-  stop(): void {
+  async stop(): Promise<void> {
     if (this.pollInterval) {
       clearInterval(this.pollInterval)
       this.pollInterval = null
     }
     this.fileMonitor?.stop()
-    this.stream?.end()
+
+    const stream = this.stream
     this.stream = null
+    if (!stream) return
+
+    await new Promise<void>((resolve) => {
+      stream.once('finish', () => resolve())
+      stream.end()
+    })
   }
 }

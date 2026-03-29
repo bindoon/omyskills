@@ -1,5 +1,5 @@
 import { app } from 'electron'
-import { join } from 'path'
+import { join, resolve } from 'path'
 import { mkdir, access } from 'fs/promises'
 import { constants } from 'fs'
 
@@ -46,6 +46,19 @@ export function getSessionTimelinePath(sessionId: string): string {
 
 export function getSessionKeyframesDir(sessionId: string): string {
   return join(getSessionDir(sessionId), 'analysis', 'keyframes')
+}
+
+export function resolveSessionAssetPath(sessionId: string, relativePath: string): string {
+  const sessionDir = getSessionDir(sessionId)
+  const normalizedPath = relativePath.replace(/^\/+/, '')
+  const resolvedPath = resolve(sessionDir, normalizedPath)
+  const allowedRoot = `${resolve(sessionDir)}/`
+
+  if (!resolvedPath.startsWith(allowedRoot) && resolvedPath !== resolve(sessionDir)) {
+    throw new Error('Invalid session asset path')
+  }
+
+  return resolvedPath
 }
 
 export async function ensureDataDirectories(): Promise<void> {
