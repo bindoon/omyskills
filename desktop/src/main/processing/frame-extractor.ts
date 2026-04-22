@@ -1,10 +1,7 @@
-import { join } from 'path'
-import { mkdir } from 'fs/promises'
-import { existsSync } from 'fs'
+import { dirname, join } from 'path'
+import { mkdir, stat } from 'fs/promises'
 import { spawn } from 'child_process'
-import { execFileSync } from 'child_process'
-// @ts-ignore — ffmpeg-static returns path to binary
-import ffmpegPath from 'ffmpeg-static'
+import { resolveFfmpegPath } from './ffmpeg'
 
 export interface ExtractFramesOptions {
   inputPath: string
@@ -16,27 +13,6 @@ export interface ExtractFramesResult {
   frameDir: string
   frameCount: number
   durationMs: number
-}
-
-function resolveFfmpegPath(): string | null {
-  if (typeof ffmpegPath === 'string' && ffmpegPath.length > 0 && existsSync(ffmpegPath)) {
-    return ffmpegPath
-  }
-
-  if (process.env['FFMPEG_PATH'] && existsSync(process.env['FFMPEG_PATH'])) {
-    return process.env['FFMPEG_PATH']
-  }
-
-  try {
-    const systemPath = execFileSync('which', ['ffmpeg'], { encoding: 'utf-8' }).trim()
-    if (systemPath && existsSync(systemPath)) {
-      return systemPath
-    }
-  } catch {
-    // no system ffmpeg available
-  }
-
-  return null
 }
 
 export async function extractFrames(opts: ExtractFramesOptions): Promise<ExtractFramesResult> {
@@ -91,4 +67,56 @@ export async function extractFrames(opts: ExtractFramesOptions): Promise<Extract
 
     proc.on('error', reject)
   })
+}
+
+export async function extractFrameAtTimestamp(
+  videoPath: string,
+  timestampMs: number,
+  outputPath: string
+): Promise<void> {
+  await mkdir(dirname(outputPath), { recursive: true })
+
+  const resolvedFfmpegPath = resolveFfmpegPath()
+  if (!resolvedFfmpegPath) {
+    throw new Error('FFmpeg binary not found. Intent-based keyframe extraction was skipped.')
+  }
+
+  const safeTimestampMs = Math.max(0, Math.round(timestampMs))
+  const args = [
+    '-ss', `${safeTimestampMs}ms`,
+    '-i', videoPath,
+    '-frames:v', '1',
+    '-q:v', '2',
+    outputPath,
+    '-y'
+  ]
+
+  await new Promise<void>((resolve, reject) => {
+    let stderr = ''
+    const proc = spawn(resolvedFfmpegPath, args)
+
+    proc.stderr.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString()
+    })
+
+    proc.on('close', (code) => {
+      if (code !== 0) {
+        reject(new Error(`FFmpeg exited with code ${code}: ${stderr.trim()}`))
+        return
+      }
+      resolve()
+    })
+
+    proc.on('error', reject)
+  })
+
+  try {
+    const outputStats = await stat(outputPath)
+    if (outputStats.size <= 0) {
+      throw new Error(`No frame data generated for timestamp ${safeTimestampMs}ms`)
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    throw new Error(`Failed to extract frame at ${safeTimestampMs}ms: ${message}`)
+  }
 }

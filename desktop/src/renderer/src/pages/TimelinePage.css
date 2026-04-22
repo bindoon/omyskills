@@ -53,6 +53,12 @@
   color: #1d1d1f;
 }
 
+.asset-card p {
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: #6e6e73;
+}
+
 .media-player {
   width: 100%;
   display: block;

@@ -9,6 +9,8 @@ interface SessionAsset {
   data: Uint8Array
 }
 
+type PlaybackKind = 'video' | 'audio' | null
+
 export default function TimelinePage(): JSX.Element {
   const { sessionId } = useParams<{ sessionId: string }>()
   const navigate = useNavigate()
@@ -19,7 +21,9 @@ export default function TimelinePage(): JSX.Element {
   const [saving, setSaving] = useState(false)
   const [loading, setLoading] = useState(true)
   const [session, setSession] = useState<RecordingSession | null>(null)
-  const [videoUrl, setVideoUrl] = useState<string | null>(null)
+  const [playbackUrl, setPlaybackUrl] = useState<string | null>(null)
+  const [playbackKind, setPlaybackKind] = useState<PlaybackKind>(null)
+  const [playbackLabel, setPlaybackLabel] = useState('录制回放')
   const [audioUrl, setAudioUrl] = useState<string | null>(null)
   const [keyframeUrls, setKeyframeUrls] = useState<Record<string, string>>({})
 
@@ -45,7 +49,8 @@ export default function TimelinePage(): JSX.Element {
     const objectUrls: string[] = []
 
     async function loadAssets(): Promise<void> {
-      const [videoAsset, audioAsset, keyframeAssets] = await Promise.all([
+      const [combinedAsset, videoAsset, audioAsset, keyframeAssets] = await Promise.all([
+        loadSessionAsset(activeSessionId, 'combined.webm'),
         loadSessionAsset(activeSessionId, 'recording.webm'),
         loadSessionAsset(activeSessionId, 'audio.webm'),
         Promise.all(
@@ -60,17 +65,36 @@ export default function TimelinePage(): JSX.Element {
         for (const keyframeAsset of keyframeAssets) {
           if (keyframeAsset.asset?.url) URL.revokeObjectURL(keyframeAsset.asset.url)
         }
+        if (combinedAsset?.url) URL.revokeObjectURL(combinedAsset.url)
         if (videoAsset?.url) URL.revokeObjectURL(videoAsset.url)
         if (audioAsset?.url) URL.revokeObjectURL(audioAsset.url)
         return
       }
 
+      if (combinedAsset?.url) objectUrls.push(combinedAsset.url)
       if (videoAsset?.url) objectUrls.push(videoAsset.url)
       if (audioAsset?.url) objectUrls.push(audioAsset.url)
       keyframeAssets.forEach((item) => { if (item.asset?.url) objectUrls.push(item.asset.url) })
 
-      setVideoUrl(videoAsset?.url ?? null)
-      setAudioUrl(audioAsset?.url ?? null)
+      const resolvedPlaybackAsset = combinedAsset ?? videoAsset ?? audioAsset
+      const resolvedPlaybackKind: PlaybackKind = (combinedAsset || videoAsset)
+        ? 'video'
+        : audioAsset
+          ? 'audio'
+          : null
+
+      setPlaybackUrl(resolvedPlaybackAsset?.url ?? null)
+      setPlaybackKind(resolvedPlaybackKind)
+      setPlaybackLabel(
+        combinedAsset
+          ? '录制回放'
+          : videoAsset
+            ? '录屏视频'
+            : audioAsset
+              ? '录音回放'
+              : '录制回放'
+      )
+      setAudioUrl(!combinedAsset && videoAsset ? (audioAsset?.url ?? null) : null)
       setKeyframeUrls(Object.fromEntries(
         keyframeAssets
           .filter((item) => item.asset?.url)
@@ -83,7 +107,9 @@ export default function TimelinePage(): JSX.Element {
     return () => {
       cancelled = true
       objectUrls.forEach((url) => URL.revokeObjectURL(url))
-      setVideoUrl(null)
+      setPlaybackUrl(null)
+      setPlaybackKind(null)
+      setPlaybackLabel('录制回放')
       setAudioUrl(null)
       setKeyframeUrls({})
     }
@@ -131,12 +157,16 @@ export default function TimelinePage(): JSX.Element {
         </div>
       </div>
 
-      {(videoUrl || audioUrl) && (
+      {(playbackUrl || audioUrl) && (
         <div className="asset-panel">
-          {videoUrl && (
+          {playbackUrl && (
             <div className="asset-card">
-              <h3>录屏视频</h3>
-              <video className="media-player" controls src={videoUrl} preload="metadata" />
+              <h3>{playbackLabel}</h3>
+              {playbackKind === 'video' ? (
+                <video className="media-player" controls src={playbackUrl} preload="metadata" />
+              ) : (
+                <audio className="media-player audio-player" controls src={playbackUrl} preload="metadata" />
+              )}
             </div>
           )}
           {audioUrl && (

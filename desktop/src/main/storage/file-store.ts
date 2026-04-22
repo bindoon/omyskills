@@ -28,6 +28,10 @@ export function getSessionAudioPath(sessionId: string): string {
   return join(getSessionDir(sessionId), 'audio.webm')
 }
 
+export function getSessionCombinedMediaPath(sessionId: string): string {
+  return join(getSessionDir(sessionId), 'combined.webm')
+}
+
 export function getSessionEventLogPath(sessionId: string): string {
   return join(getSessionDir(sessionId), 'events.jsonl')
 }

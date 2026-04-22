@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { IPC } from '@shared/ipc-channels'
 import { useRecorder } from '../hooks/useRecorder'
-import type { AnalysisProgress } from '@shared/types'
+import type { AnalysisProgress, StartAnalysisPayload } from '@shared/types'
 import './RecordingPage.css'
 
 interface ScreenSource {
@@ -16,6 +16,13 @@ type PageState = 'idle' | 'source-select' | 'recording' | 'processing'
 
 const LS_LLM_KEY = 'omyskills_llm_api_key'
 const LS_WHISPER_KEY = 'omyskills_whisper_api_key'
+const LS_DASHSCOPE_KEY = 'omyskills_dashscope_api_key'
+const LS_OSS_ACCESS_KEY = 'omyskills_oss_access_key'
+const LS_OSS_SECRET_KEY = 'omyskills_oss_secret_key'
+const LS_OSS_BUCKET = 'omyskills_oss_bucket'
+const LS_OSS_REGION = 'omyskills_oss_region'
+const LS_INTENT_LLM_API_KEY = 'omyskills_intent_llm_api_key'
+const LS_INTENT_LLM_BASE_URL = 'omyskills_intent_llm_base_url'
 
 export default function RecordingPage(): JSX.Element {
   const navigate = useNavigate()
@@ -28,9 +35,23 @@ export default function RecordingPage(): JSX.Element {
   const [showSettings, setShowSettings] = useState(false)
   const [llmApiKey, setLlmApiKey] = useState(() => localStorage.getItem(LS_LLM_KEY) ?? '')
   const [whisperApiKey, setWhisperApiKey] = useState(() => localStorage.getItem(LS_WHISPER_KEY) ?? '')
+  const [dashscopeKey, setDashscopeKey] = useState(() => localStorage.getItem(LS_DASHSCOPE_KEY) ?? '')
+  const [ossAccessKey, setOssAccessKey] = useState(() => localStorage.getItem(LS_OSS_ACCESS_KEY) ?? '')
+  const [ossSecretKey, setOssSecretKey] = useState(() => localStorage.getItem(LS_OSS_SECRET_KEY) ?? '')
+  const [ossBucket, setOssBucket] = useState(() => localStorage.getItem(LS_OSS_BUCKET) ?? '')
+  const [ossRegion, setOssRegion] = useState(() => localStorage.getItem(LS_OSS_REGION) ?? '')
+  const [intentLlmApiKey, setIntentLlmApiKey] = useState(() => localStorage.getItem(LS_INTENT_LLM_API_KEY) ?? '')
+  const [intentLlmBaseUrl, setIntentLlmBaseUrl] = useState(() => localStorage.getItem(LS_INTENT_LLM_BASE_URL) ?? '')
 
   function saveLlmKey(v: string): void { setLlmApiKey(v); localStorage.setItem(LS_LLM_KEY, v) }
   function saveWhisperKey(v: string): void { setWhisperApiKey(v); localStorage.setItem(LS_WHISPER_KEY, v) }
+  function saveDashscopeKey(v: string): void { setDashscopeKey(v); localStorage.setItem(LS_DASHSCOPE_KEY, v) }
+  function saveOssAccessKey(v: string): void { setOssAccessKey(v); localStorage.setItem(LS_OSS_ACCESS_KEY, v) }
+  function saveOssSecretKey(v: string): void { setOssSecretKey(v); localStorage.setItem(LS_OSS_SECRET_KEY, v) }
+  function saveOssBucket(v: string): void { setOssBucket(v); localStorage.setItem(LS_OSS_BUCKET, v) }
+  function saveOssRegion(v: string): void { setOssRegion(v); localStorage.setItem(LS_OSS_REGION, v) }
+  function saveIntentLlmApiKey(v: string): void { setIntentLlmApiKey(v); localStorage.setItem(LS_INTENT_LLM_API_KEY, v) }
+  function saveIntentLlmBaseUrl(v: string): void { setIntentLlmBaseUrl(v); localStorage.setItem(LS_INTENT_LLM_BASE_URL, v) }
 
   // Listen for analysis progress from main process
   useEffect(() => {
@@ -66,11 +87,20 @@ export default function RecordingPage(): JSX.Element {
     setAnalysisProgress({ sessionId: result.sessionId, stage: 'extracting-frames', message: '准备分析...' })
 
     const apiKey = llmApiKey
-    await window.api.invoke(IPC.START_ANALYSIS, {
+    const payload: StartAnalysisPayload = {
       sessionId: result.sessionId,
       llmApiKey: apiKey,
-      whisperApiKey: whisperApiKey || apiKey
-    })
+      whisperApiKey: whisperApiKey || apiKey,
+      funasrApiKey: dashscopeKey || undefined,
+      ossAccessKey: ossAccessKey || undefined,
+      ossSecretKey: ossSecretKey || undefined,
+      ossBucket: ossBucket || undefined,
+      ossRegion: ossRegion || undefined,
+      intentLlmApiKey: intentLlmApiKey || undefined,
+      intentLlmBaseUrl: intentLlmBaseUrl || undefined
+    }
+
+    await window.api.invoke(IPC.START_ANALYSIS, payload)
   }
 
   if (pageState === 'source-select') {
@@ -130,23 +160,99 @@ export default function RecordingPage(): JSX.Element {
 
       {showSettings && (
         <div className="settings-panel">
-          <div className="form-row">
-            <label>Anthropic API Key（Claude）</label>
-            <input
-              type="password"
-              placeholder="sk-ant-..."
-              value={llmApiKey}
-              onChange={(e) => saveLlmKey(e.target.value)}
-            />
+          <div className="settings-group">
+            <h3>基础模型</h3>
+            <div className="form-row">
+              <label>Anthropic API Key（Claude）</label>
+              <input
+                type="password"
+                placeholder="sk-ant-..."
+                value={llmApiKey}
+                onChange={(e) => saveLlmKey(e.target.value)}
+              />
+            </div>
+            <div className="form-row">
+              <label>OpenAI API Key（Whisper，留空则同上）</label>
+              <input
+                type="password"
+                placeholder="sk-..."
+                value={whisperApiKey}
+                onChange={(e) => saveWhisperKey(e.target.value)}
+              />
+            </div>
           </div>
-          <div className="form-row">
-            <label>OpenAI API Key（Whisper，留空则同上）</label>
-            <input
-              type="password"
-              placeholder="sk-..."
-              value={whisperApiKey}
-              onChange={(e) => saveWhisperKey(e.target.value)}
-            />
+
+          <div className="settings-group">
+            <h3>阿里云 FunASR</h3>
+            <p className="settings-help">配置 DashScope 与 OSS 后，分析会优先走音频驱动路径。</p>
+            <div className="form-row">
+              <label>DashScope API Key</label>
+              <input
+                type="password"
+                placeholder="sk-..."
+                value={dashscopeKey}
+                onChange={(e) => saveDashscopeKey(e.target.value)}
+              />
+            </div>
+            <div className="form-row">
+              <label>OSS Access Key</label>
+              <input
+                type="password"
+                placeholder="LTAI..."
+                value={ossAccessKey}
+                onChange={(e) => saveOssAccessKey(e.target.value)}
+              />
+            </div>
+            <div className="form-row">
+              <label>OSS Secret Key</label>
+              <input
+                type="password"
+                placeholder="请输入 OSS Secret Key"
+                value={ossSecretKey}
+                onChange={(e) => saveOssSecretKey(e.target.value)}
+              />
+            </div>
+            <div className="form-row">
+              <label>OSS Bucket</label>
+              <input
+                type="text"
+                placeholder="your-bucket-name"
+                value={ossBucket}
+                onChange={(e) => saveOssBucket(e.target.value)}
+              />
+            </div>
+            <div className="form-row">
+              <label>OSS Region</label>
+              <input
+                type="text"
+                placeholder="oss-cn-hangzhou"
+                value={ossRegion}
+                onChange={(e) => saveOssRegion(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="settings-group">
+            <h3>意图分析模型</h3>
+            <p className="settings-help">可选。留空时会直接把 transcript 段落映射为意图点。</p>
+            <div className="form-row">
+              <label>Intent LLM API Key</label>
+              <input
+                type="password"
+                placeholder="sk-ant-..."
+                value={intentLlmApiKey}
+                onChange={(e) => saveIntentLlmApiKey(e.target.value)}
+              />
+            </div>
+            <div className="form-row">
+              <label>Intent LLM Base URL</label>
+              <input
+                type="text"
+                placeholder="https://api.anthropic.com"
+                value={intentLlmBaseUrl}
+                onChange={(e) => saveIntentLlmBaseUrl(e.target.value)}
+              />
+            </div>
           </div>
         </div>
       )}

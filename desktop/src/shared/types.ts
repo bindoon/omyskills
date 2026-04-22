@@ -54,7 +54,7 @@ export type RecordingEvent = UrlChangeEvent | WindowChangeEvent | FileEvent
 
 // ─── Keyframe ────────────────────────────────────────────────────────────────
 
-export type KeyframeTrigger = 'visual' | 'event' | 'fallback'
+export type KeyframeTrigger = 'visual' | 'event' | 'fallback' | 'intent'
 
 export interface Keyframe {
   filename: string        // e.g. "0042.jpg" in analysis/ dir
@@ -78,9 +78,21 @@ export interface Transcript {
   language?: string
 }
 
+export type AudioIntentType = 'operation' | 'question' | 'navigation' | 'error' | 'other'
+
+export interface AudioIntent {
+  timestampMs: number
+  intentText: string
+  intentType: AudioIntentType
+  confidence: number
+}
+
 // ─── Analysis Progress ───────────────────────────────────────────────────────
 
 export type AnalysisStage =
+  | 'uploading-audio'
+  | 'transcribing-funasr'
+  | 'extracting-intents'
   | 'extracting-frames'
   | 'selecting-keyframes'
   | 'transcribing-audio'
@@ -111,4 +123,19 @@ export interface StopRecordingResult {
   sessionId: string
   videoPath: string
   audioPath?: string
+}
+
+export interface StartAnalysisPayload {
+  sessionId: string
+  llmApiKey: string
+  whisperApiKey: string
+  llmBaseUrl?: string
+  whisperBaseUrl?: string
+  funasrApiKey?: string
+  ossAccessKey?: string
+  ossSecretKey?: string
+  ossBucket?: string
+  ossRegion?: string
+  intentLlmApiKey?: string
+  intentLlmBaseUrl?: string
 }

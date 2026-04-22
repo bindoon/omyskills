@@ -2,7 +2,7 @@ import { IpcMain, shell } from 'electron'
 import { readFile, writeFile } from 'fs/promises'
 import { existsSync } from 'fs'
 import { IPC } from '@shared/ipc-channels'
-import type { StartRecordingPayload, StopRecordingResult } from '@shared/types'
+import type { StartRecordingPayload, StopRecordingResult, StartAnalysisPayload } from '@shared/types'
 import {
   getScreenSources,
   checkPermissions
@@ -126,14 +126,21 @@ export function registerIpcHandlers(ipcMain: IpcMain): void {
   })
 
   // ── Analysis ──────────────────────────────────────────────────────────────
-  ipcMain.handle(IPC.START_ANALYSIS, async (event, payload: {
-    sessionId: string
-    llmApiKey: string
-    whisperApiKey: string
-    llmBaseUrl?: string
-    whisperBaseUrl?: string
-  }) => {
-    const { sessionId, llmApiKey, whisperApiKey, llmBaseUrl, whisperBaseUrl } = payload
+  ipcMain.handle(IPC.START_ANALYSIS, async (event, payload: StartAnalysisPayload) => {
+    const {
+      sessionId,
+      llmApiKey,
+      whisperApiKey,
+      llmBaseUrl,
+      whisperBaseUrl,
+      funasrApiKey,
+      ossAccessKey,
+      ossSecretKey,
+      ossBucket,
+      ossRegion,
+      intentLlmApiKey,
+      intentLlmBaseUrl
+    } = payload
     const session = getSession(sessionId)
     if (!session) throw new Error(`Session ${sessionId} not found`)
 
@@ -152,7 +159,19 @@ export function registerIpcHandlers(ipcMain: IpcMain): void {
       sessionId,
       sessionTitle: title,
       durationMs: session.durationMs ?? 0,
-      config: { llmApiKey, whisperApiKey, llmBaseUrl, whisperBaseUrl },
+      config: {
+        llmApiKey,
+        whisperApiKey,
+        llmBaseUrl,
+        whisperBaseUrl,
+        funasrApiKey,
+        ossAccessKey,
+        ossSecretKey,
+        ossBucket,
+        ossRegion,
+        intentLlmApiKey,
+        intentLlmBaseUrl
+      },
       onProgress: (progress) => {
         if (!sender.isDestroyed()) {
           sender.send(IPC.ANALYSIS_PROGRESS, progress)
