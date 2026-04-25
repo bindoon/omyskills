@@ -30,6 +30,8 @@ export default function RecordingPage(): JSX.Element {
   const [pageState, setPageState] = useState<PageState>('idle')
   const [sources, setSources] = useState<ScreenSource[]>([])
   const [title, setTitle] = useState('')
+  const [audioOnly, setAudioOnly] = useState(true)
+  const [screenshotFlash, setScreenshotFlash] = useState(false)
   const [analysisProgress, setAnalysisProgress] = useState<AnalysisProgress | null>(null)
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(null)
   const [showSettings, setShowSettings] = useState(false)
@@ -65,7 +67,26 @@ export default function RecordingPage(): JSX.Element {
     return unsubscribe
   }, [currentSessionId, navigate])
 
+  // Listen for screenshot taken events (show brief flash feedback)
+  useEffect(() => {
+    const unsubscribe = window.api.on(IPC.SCREENSHOT_TAKEN, () => {
+      setScreenshotFlash(true)
+      setTimeout(() => setScreenshotFlash(false), 600)
+    })
+    return unsubscribe
+  }, [])
+
   async function handleStartClick(): Promise<void> {
+    if (audioOnly) {
+      // Audio-only: skip source selection, start recording directly
+      setPageState('recording')
+      await startRecording({
+        title: title || undefined,
+        captureAudio: true,
+        audioOnly: true
+      })
+      return
+    }
     const srcs = await window.api.invoke(IPC.GET_SOURCES) as ScreenSource[]
     setSources(srcs)
     setPageState('source-select')
@@ -123,7 +144,7 @@ export default function RecordingPage(): JSX.Element {
   if (pageState === 'recording') {
     const elapsed = formatElapsed(elapsedMs)
     return (
-      <div className="recording-page recording-active">
+      <div className={`recording-page recording-active${screenshotFlash ? ' screenshot-flash' : ''}`}>
         <div className="recording-indicator">
           <span className="rec-dot" />
           <span className="rec-label">录制中</span>
@@ -131,6 +152,10 @@ export default function RecordingPage(): JSX.Element {
         <div className="elapsed-time">{elapsed}</div>
         <button className="btn-stop" onClick={handleStopRecording}>停止录制</button>
         {phase === 'stopping' && <p className="hint">正在保存录制文件...</p>}
+        <p className="hint">
+          按 <kbd>{navigator.platform.includes('Mac') ? '⌘⇧S' : 'Ctrl+Shift+S'}</kbd> 快速截屏
+        </p>
+        {screenshotFlash && <div className="screenshot-toast">截图已保存 ✓</div>}
       </div>
     )
   }
@@ -145,7 +170,7 @@ export default function RecordingPage(): JSX.Element {
             <div className="progress-fill" style={{ width: `${analysisProgress.stageProgress}%` }} />
           </div>
         )}
-        <p className="hint">分析完成后将自动跳转到时间线页面</p>
+        <p className="hint">分析完成后将自动跳转到流程文档页面</p>
       </div>
     )
   }
@@ -265,6 +290,21 @@ export default function RecordingPage(): JSX.Element {
           value={title}
           onChange={(e) => setTitle(e.target.value)}
         />
+      </div>
+      <div className="form-row form-row-toggle">
+        <label>
+          <input
+            type="checkbox"
+            checked={audioOnly}
+            onChange={(e) => setAudioOnly(e.target.checked)}
+          />
+          &nbsp;仅录音（不录屏）
+        </label>
+        {audioOnly && (
+          <p className="hint" style={{ margin: '4px 0 0' }}>
+            录制时按 <kbd>{navigator.platform.includes('Mac') ? '⌘⇧S' : 'Ctrl+Shift+S'}</kbd> 可随时快速截屏
+          </p>
+        )}
       </div>
       {error && <p className="error-msg">{error}</p>}
       {!llmApiKey && (

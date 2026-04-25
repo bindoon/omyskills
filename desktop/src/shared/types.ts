@@ -54,7 +54,7 @@ export type RecordingEvent = UrlChangeEvent | WindowChangeEvent | FileEvent
 
 // ─── Keyframe ────────────────────────────────────────────────────────────────
 
-export type KeyframeTrigger = 'visual' | 'event' | 'fallback' | 'intent'
+export type KeyframeTrigger = 'visual' | 'event' | 'fallback' | 'intent' | 'manual'
 
 export interface Keyframe {
   filename: string        // e.g. "0042.jpg" in analysis/ dir
@@ -115,13 +115,14 @@ export interface AnalysisProgress {
 
 export interface StartRecordingPayload {
   title?: string
-  sourceId: string        // desktopCapturer source ID
+  sourceId?: string       // desktopCapturer source ID (not required in audio-only mode)
   captureAudio: boolean
+  audioOnly?: boolean     // skip video capture entirely
 }
 
 export interface StopRecordingResult {
   sessionId: string
-  videoPath: string
+  videoPath?: string       // absent in audio-only mode
   audioPath?: string
 }
 

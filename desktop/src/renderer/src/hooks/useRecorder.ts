@@ -37,18 +37,34 @@ export function useRecorder(): UseRecorderReturn {
       const result = await window.api.invoke(IPC.START_RECORDING, payload) as { sessionId: string }
       sessionId.current = result.sessionId
 
-      // ── Capture screen video stream
-      const videoStream = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: {
-          // @ts-ignore – Electron-specific constraint
-          mandatory: {
-            chromeMediaSource: 'desktop',
-            chromeMediaSourceId: payload.sourceId
+      // ── Capture screen video stream (skipped in audio-only mode)
+      if (!payload.audioOnly) {
+        const videoStream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: {
+            // @ts-ignore – Electron-specific constraint
+            mandatory: {
+              chromeMediaSource: 'desktop',
+              chromeMediaSourceId: payload.sourceId
+            }
           }
-        }
-      })
-      videoStreamRef.current = videoStream
+        })
+        videoStreamRef.current = videoStream
+
+        // ── Start video MediaRecorder
+        const videoMimeType = pickSupportedMimeType([
+          'video/webm;codecs=vp9,opus',
+          'video/webm;codecs=vp8,opus',
+          'video/webm;codecs=vp8',
+          'video/webm'
+        ])
+        const vr = videoMimeType
+          ? new MediaRecorder(videoStream, { mimeType: videoMimeType })
+          : new MediaRecorder(videoStream)
+        vr.ondataavailable = (e) => { if (e.data.size > 0) videoChunks.current.push(e.data) }
+        vr.start(1000) // collect data every 1s
+        videoRecorder.current = vr
+      }
 
       // ── Capture microphone audio stream (separate)
       let audioStream: MediaStream | null = null
@@ -67,20 +83,6 @@ export function useRecorder(): UseRecorderReturn {
         sessionId: result.sessionId,
         baseTimestamp: startTimestamp.current
       })
-
-      // ── Start video MediaRecorder
-      const videoMimeType = pickSupportedMimeType([
-        'video/webm;codecs=vp9,opus',
-        'video/webm;codecs=vp8,opus',
-        'video/webm;codecs=vp8',
-        'video/webm'
-      ])
-      const vr = videoMimeType
-        ? new MediaRecorder(videoStream, { mimeType: videoMimeType })
-        : new MediaRecorder(videoStream)
-      vr.ondataavailable = (e) => { if (e.data.size > 0) videoChunks.current.push(e.data) }
-      vr.start(1000) // collect data every 1s
-      videoRecorder.current = vr
 
       // ── Start audio MediaRecorder
       if (audioStream) {
@@ -115,13 +117,17 @@ export function useRecorder(): UseRecorderReturn {
       elapsedInterval.current = null
     }
 
-    // ── Stop and collect video
-    const videoBlob = await new Promise<Blob>((resolve) => {
-      const recorder = videoRecorder.current!
-      recorder.onstop = () => resolve(new Blob(videoChunks.current, { type: recorder.mimeType || 'video/webm' }))
-      if (recorder.state === 'recording') recorder.requestData()
-      recorder.stop()
-    })
+    // ── Stop and collect video (null in audio-only mode)
+    let videoBuffer: ArrayBuffer | null = null
+    if (videoRecorder.current) {
+      const videoBlob = await new Promise<Blob>((resolve) => {
+        const recorder = videoRecorder.current!
+        recorder.onstop = () => resolve(new Blob(videoChunks.current, { type: recorder.mimeType || 'video/webm' }))
+        if (recorder.state === 'recording') recorder.requestData()
+        recorder.stop()
+      })
+      videoBuffer = await videoBlob.arrayBuffer()
+    }
 
     // ── Stop and collect audio
     let audioBlob: Blob | null = null
@@ -137,8 +143,6 @@ export function useRecorder(): UseRecorderReturn {
     stopTracks(videoStreamRef.current)
     stopTracks(audioStreamRef.current)
 
-    // ── Send blobs to main process as ArrayBuffers
-    const videoBuffer = await videoBlob.arrayBuffer()
     const audioBuffer = audioBlob ? await audioBlob.arrayBuffer() : null
 
     const result = await window.api.invoke(IPC.STOP_RECORDING, {

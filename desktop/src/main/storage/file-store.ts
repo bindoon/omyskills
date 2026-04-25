@@ -52,6 +52,14 @@ export function getSessionKeyframesDir(sessionId: string): string {
   return join(getSessionDir(sessionId), 'analysis', 'keyframes')
 }
 
+export function getSessionFunAsrDir(sessionId: string): string {
+  return join(getSessionDir(sessionId), 'analysis', 'funasr')
+}
+
+export function getSessionStoryPath(sessionId: string): string {
+  return join(getSessionDir(sessionId), 'analysis', 'story.md')
+}
+
 export function resolveSessionAssetPath(sessionId: string, relativePath: string): string {
   const sessionDir = getSessionDir(sessionId)
   const normalizedPath = relativePath.replace(/^\/+/, '')
@@ -79,7 +87,8 @@ export async function createSessionDirectories(sessionId: string): Promise<void>
   for (const dir of [
     getSessionDir(sessionId),
     getSessionAnalysisDir(sessionId),
-    getSessionKeyframesDir(sessionId)
+    getSessionKeyframesDir(sessionId),
+    getSessionFunAsrDir(sessionId)
   ]) {
     await mkdir(dir, { recursive: true })
   }

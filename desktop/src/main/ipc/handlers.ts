@@ -1,8 +1,9 @@
-import { IpcMain, shell } from 'electron'
-import { readFile, writeFile } from 'fs/promises'
+import { IpcMain, WebContents, shell, globalShortcut, desktopCapturer } from 'electron'
+import { readFile, writeFile, mkdir } from 'fs/promises'
 import { existsSync } from 'fs'
+import { join } from 'path'
 import { IPC } from '@shared/ipc-channels'
-import type { StartRecordingPayload, StopRecordingResult, StartAnalysisPayload } from '@shared/types'
+import type { StartRecordingPayload, StopRecordingResult, StartAnalysisPayload, Keyframe } from '@shared/types'
 import {
   getScreenSources,
   checkPermissions
@@ -15,8 +16,11 @@ import {
   getSessionVideoPath,
   getSessionAudioPath,
   getSessionTimelinePath,
+  getSessionStoryPath,
   getSessionKeyframesManifestPath,
   getSessionEventLogPath,
+  getSessionKeyframesDir,
+  getSessionAnalysisDir,
   resolveSessionAssetPath
 } from '../storage/file-store'
 import {
@@ -35,7 +39,10 @@ interface ActiveRecording {
   sessionId: string
   baseTimestamp: number
   eventCollector: EventCollector
+  rendererSender: WebContents | null
 }
+
+const SCREENSHOT_SHORTCUT = process.platform === 'darwin' ? 'Command+Shift+S' : 'Ctrl+Shift+S'
 
 let activeRecording: ActiveRecording | null = null
 
@@ -57,7 +64,7 @@ export function registerIpcHandlers(ipcMain: IpcMain): void {
   })
 
   // ── Recording: start ──────────────────────────────────────────────────────
-  ipcMain.handle(IPC.START_RECORDING, async (_event, payload: StartRecordingPayload) => {
+  ipcMain.handle(IPC.START_RECORDING, async (event, payload: StartRecordingPayload) => {
     const sessionId = generateSessionId(payload.title)
     await createSessionDirectories(sessionId)
     const sessionDir = getSessionDir(sessionId)
@@ -74,7 +81,16 @@ export function registerIpcHandlers(ipcMain: IpcMain): void {
       directoryPath: sessionDir
     })
 
-    activeRecording = { sessionId, baseTimestamp, eventCollector }
+    activeRecording = { sessionId, baseTimestamp, eventCollector, rendererSender: event.sender }
+
+    // Register screenshot global shortcut
+    if (!globalShortcut.isRegistered(SCREENSHOT_SHORTCUT)) {
+      globalShortcut.register(SCREENSHOT_SHORTCUT, () => {
+        if (activeRecording) {
+          captureAndSaveScreenshot(activeRecording).catch(console.error)
+        }
+      })
+    }
 
     return { sessionId, baseTimestamp }
   })
@@ -90,7 +106,7 @@ export function registerIpcHandlers(ipcMain: IpcMain): void {
   // ── Recording: stop ───────────────────────────────────────────────────────
   ipcMain.handle(IPC.STOP_RECORDING, async (_event, payload: {
     sessionId: string
-    videoBuffer: ArrayBuffer
+    videoBuffer: ArrayBuffer | null
     audioBuffer?: ArrayBuffer | null
     endTimestamp: number
   }) => {
@@ -101,22 +117,29 @@ export function registerIpcHandlers(ipcMain: IpcMain): void {
       activeRecording = null
     }
 
-    // Save video file
-    const videoPath = getSessionVideoPath(sessionId)
-    await writeFile(videoPath, Buffer.from(videoBuffer))
+    // Unregister screenshot shortcut when recording ends
+    globalShortcut.unregister(SCREENSHOT_SHORTCUT)
+
+    const result: StopRecordingResult = { sessionId }
+
+    // Save video file (only if present — absent in audio-only mode)
+    if (videoBuffer && videoBuffer.byteLength > 0) {
+      const videoPath = getSessionVideoPath(sessionId)
+      await writeFile(videoPath, Buffer.from(videoBuffer))
+      result.videoPath = videoPath
+    }
 
     // Save audio file (if present)
-    let audioPath: string | undefined
     if (audioBuffer && audioBuffer.byteLength > 0) {
-      audioPath = getSessionAudioPath(sessionId)
+      const audioPath = getSessionAudioPath(sessionId)
       await writeFile(audioPath, Buffer.from(audioBuffer))
+      result.audioPath = audioPath
     }
 
     const session = getSession(sessionId)
     const durationMs = endTimestamp - (session?.startTime ?? endTimestamp)
     updateSessionOnStop(sessionId, endTimestamp, durationMs)
 
-    const result: StopRecordingResult = { sessionId, videoPath, audioPath }
     return result
   })
 
@@ -214,6 +237,17 @@ export function registerIpcHandlers(ipcMain: IpcMain): void {
     await writeFile(path, content)
   })
 
+  ipcMain.handle(IPC.GET_STORY, async (_event, sessionId: string) => {
+    const path = getSessionStoryPath(sessionId)
+    if (!existsSync(path)) return null
+    return readFile(path, 'utf-8')
+  })
+
+  ipcMain.handle(IPC.SAVE_STORY, async (_event, { sessionId, content }: { sessionId: string; content: string }) => {
+    const path = getSessionStoryPath(sessionId)
+    await writeFile(path, content)
+  })
+
   ipcMain.handle(IPC.GET_KEYFRAMES, async (_event, sessionId: string) => {
     const manifestPath = getSessionKeyframesManifestPath(sessionId)
     if (!existsSync(manifestPath)) return []
@@ -240,6 +274,53 @@ export function registerIpcHandlers(ipcMain: IpcMain): void {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+async function captureAndSaveScreenshot(recording: ActiveRecording): Promise<void> {
+  const { sessionId, baseTimestamp, rendererSender } = recording
+  const relativeMs = Date.now() - baseTimestamp
+
+  const keyframesDir = getSessionKeyframesDir(sessionId)
+  await mkdir(keyframesDir, { recursive: true })
+
+  // Capture screenshot via desktopCapturer (thumbnail = current screen state)
+  const sources = await desktopCapturer.getSources({
+    types: ['screen'],
+    thumbnailSize: { width: 2560, height: 1600 }
+  })
+
+  const screenshot = sources[0]?.thumbnail
+  if (!screenshot || screenshot.isEmpty()) {
+    console.warn('Screenshot capture: no screen source available')
+    return
+  }
+
+  const filename = `manual_${relativeMs}.jpg`
+  const filePath = join(keyframesDir, filename)
+  await writeFile(filePath, screenshot.toJPEG(90))
+
+  // Append to keyframes manifest (create or update)
+  const manifestPath = getSessionKeyframesManifestPath(sessionId)
+  let keyframes: Keyframe[] = []
+  if (existsSync(manifestPath)) {
+    try {
+      keyframes = JSON.parse(await readFile(manifestPath, 'utf-8'))
+    } catch { /* ignore parse errors */ }
+  }
+  keyframes.push({
+    filename,
+    timestamp: relativeMs,
+    diffScore: 1,
+    triggerType: 'manual'
+  })
+  // Ensure analysis dir exists before writing manifest
+  await mkdir(getSessionAnalysisDir(sessionId), { recursive: true })
+  await writeFile(manifestPath, JSON.stringify(keyframes, null, 2))
+
+  // Notify renderer for visual feedback
+  if (rendererSender && !rendererSender.isDestroyed()) {
+    rendererSender.send(IPC.SCREENSHOT_TAKEN, { filename, timestamp: relativeMs })
+  }
+}
 
 async function autoGenerateTitle(sessionId: string, startTime: number): Promise<string> {
   const logPath = getSessionEventLogPath(sessionId)

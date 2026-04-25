@@ -1,5 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
+import ReactMarkdown, { type Components } from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import { IPC } from '@shared/ipc-channels'
 import type { Keyframe, RecordingSession } from '@shared/types'
 import './TimelinePage.css'
@@ -10,11 +12,13 @@ interface SessionAsset {
 }
 
 type PlaybackKind = 'video' | 'audio' | null
+type DocumentKind = 'story' | 'timeline'
 
 export default function TimelinePage(): JSX.Element {
   const { sessionId } = useParams<{ sessionId: string }>()
   const navigate = useNavigate()
   const [markdown, setMarkdown] = useState<string | null>(null)
+  const [documentKind, setDocumentKind] = useState<DocumentKind>('story')
   const [editMode, setEditMode] = useState(false)
   const [editContent, setEditContent] = useState('')
   const [keyframes, setKeyframes] = useState<Keyframe[]>([])
@@ -30,12 +34,15 @@ export default function TimelinePage(): JSX.Element {
   useEffect(() => {
     if (!sessionId) return
     Promise.all([
+      window.api.invoke(IPC.GET_STORY, sessionId) as Promise<string | null>,
       window.api.invoke(IPC.GET_TIMELINE, sessionId) as Promise<string | null>,
       window.api.invoke(IPC.GET_KEYFRAMES, sessionId) as Promise<Keyframe[]>,
       window.api.invoke(IPC.GET_SESSION, sessionId) as Promise<RecordingSession | null>
-    ]).then(([md, kfs, sessionRecord]) => {
-      setMarkdown(md)
-      setEditContent(md ?? '')
+    ]).then(([storyMd, timelineMd, kfs, sessionRecord]) => {
+      const nextMarkdown = storyMd ?? timelineMd
+      setMarkdown(nextMarkdown)
+      setEditContent(nextMarkdown ?? '')
+      setDocumentKind(storyMd ? 'story' : 'timeline')
       setKeyframes(kfs ?? [])
       setSession(sessionRecord)
       setLoading(false)
@@ -118,16 +125,28 @@ export default function TimelinePage(): JSX.Element {
   async function handleSave(): Promise<void> {
     if (!sessionId) return
     setSaving(true)
-    await window.api.invoke(IPC.SAVE_TIMELINE, { sessionId, content: editContent })
+    await window.api.invoke(IPC.SAVE_STORY, { sessionId, content: editContent })
     setMarkdown(editContent)
+    setDocumentKind('story')
     setEditMode(false)
     setSaving(false)
+  }
+
+  const markdownComponents: Components = {
+    img: ({ src, alt }) => {
+      const resolvedSrc = resolveStoryImageSrc(src, keyframeUrls)
+      if (!resolvedSrc) {
+        return <div className="story-image-missing">图片未加载：{src ?? 'unknown'}</div>
+      }
+
+      return <img className="story-embedded-image" src={resolvedSrc} alt={alt ?? ''} />
+    }
   }
 
   if (loading) {
     return (
       <div className="timeline-page">
-        <p className="loading">加载时间线中...</p>
+        <p className="loading">加载流程文档中...</p>
       </div>
     )
   }
@@ -135,7 +154,12 @@ export default function TimelinePage(): JSX.Element {
   return (
     <div className="timeline-page">
       <div className="timeline-toolbar">
-        <button className="btn-back" onClick={() => navigate(-1)}>← 返回</button>
+        <div className="document-meta">
+          <button className="btn-back" onClick={() => navigate(-1)}>← 返回</button>
+          <span className="document-badge">
+            {documentKind === 'story' ? '主文档 · story.md' : '兼容回退 · timeline.md'}
+          </span>
+        </div>
         <div className="toolbar-actions">
           {session?.directoryPath && (
             <button className="btn-secondary" onClick={() => window.api.invoke(IPC.OPEN_DIRECTORY, session.directoryPath)}>
@@ -151,7 +175,7 @@ export default function TimelinePage(): JSX.Element {
             </>
           ) : (
             <button className="btn-secondary" onClick={() => { setEditContent(markdown ?? ''); setEditMode(true) }}>
-              编辑
+              编辑流程文档
             </button>
           )}
         </div>
@@ -205,7 +229,11 @@ export default function TimelinePage(): JSX.Element {
           spellCheck={false}
         />
       ) : (
-        <pre className="timeline-content">{markdown ?? '本次录制还没有 AI 总结，但原始文件和本地分析结果已经保存。'}</pre>
+        <div className="timeline-content timeline-markdown">
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
+            {markdown ?? '本次录制还没有生成流程文档，但原始文件和本地分析结果已经保存。'}
+          </ReactMarkdown>
+        </div>
       )}
     </div>
   )
@@ -225,4 +253,15 @@ function formatTimestamp(ms: number): string {
   const m = Math.floor(totalSec / 60)
   const s = totalSec % 60
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+}
+
+function resolveStoryImageSrc(src: string | undefined, keyframeUrls: Record<string, string>): string | null {
+  if (!src) return null
+  const normalizedSrc = src.replace(/^\.\//, '')
+  if (!normalizedSrc.startsWith('keyframes/')) {
+    return null
+  }
+
+  const filename = normalizedSrc.slice('keyframes/'.length)
+  return keyframeUrls[filename] ?? null
 }

@@ -48,7 +48,7 @@ pnpm dist:win     # package .exe (NSIS)
 | Build | Vite 6, electron-builder 25 |
 | Database | sql.js (SQLite compiled to WASM) |
 | Video processing | ffmpeg-static, pixelmatch, sharp |
-| Cloud AI | Anthropic Claude (Haiku + Sonnet), OpenAI Whisper |
+| Cloud AI | Anthropic Claude (Haiku + Sonnet), OpenAI Whisper, Alibaba Cloud DashScope FunASR |
 | macOS monitoring | AppleScript (browser URL + active window) |
 | Windows monitoring | PowerShell UI Automation (browser URL + active window) |
 
@@ -56,11 +56,12 @@ pnpm dist:win     # package .exe (NSIS)
 
 ## Workflow (how it works)
 
-1. **Record** — user starts a recording session; app captures screen video, microphone audio, browser URL changes, active window switches, and Downloads folder events simultaneously
-2. **Extract** — after stop, FFmpeg extracts frames at 2fps; pixelmatch selects visually significant keyframes + event-triggered frames
-3. **Transcribe** — Whisper API transcribes the audio with timestamps
-4. **Analyze** — Claude Haiku describes each keyframe; Claude Sonnet synthesises everything into a structured `timeline.md`
-5. **Review** — user views and edits the timeline, then saves it back to disk
+1. **Record** — user starts a recording session; app captures screen video (or audio only), microphone audio, browser URL changes, active window switches, and Downloads folder events simultaneously
+2. **Screenshot** — press **⌘⇧S** (macOS) / **Ctrl+Shift+S** (Windows) at any time during recording to instantly save a full-screen screenshot keyed to the recording timeline
+3. **Extract** — after stop, FFmpeg extracts frames at 2fps; pixelmatch selects significant keyframes (skipped in audio-only mode — manual screenshots are used directly)
+4. **Transcribe** — audio-driven path: upload to Alibaba Cloud OSS → DashScope FunASR async; fallback: OpenAI Whisper API
+5. **Analyze** — Claude Haiku describes each keyframe; Claude Sonnet synthesises everything into a structured `timeline.md`
+6. **Review** — user views and edits the timeline, then saves it back to disk
 
 ---
 
@@ -92,4 +93,4 @@ Changes live in `openspec/changes/<change-name>/`.
 - [`docs/omyskills.md`](./docs/omyskills.md) — Product vision, market positioning, and roadmap (v0.2)
 
 ### Desktop Client
-- [`docs/desktop-client.md`](./docs/desktop-client.md) — Architecture, data flow, module reference, and API key setup
+- [`docs/desktop-client.md`](./docs/desktop-client.md) — Architecture, data flow (audio-only + FunASR paths), module reference, session directory layout, IPC channels, API key setup, and build/distribution

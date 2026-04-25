@@ -6,6 +6,7 @@ export const IPC = {
   START_RECORDING: 'recording:start',
   STOP_RECORDING: 'recording:stop',
   GET_RECORDING_STATUS: 'recording:get-status',
+  SCREENSHOT_TAKEN: 'recording:screenshot-taken',  // main → renderer push
 
   // Permissions
   CHECK_PERMISSIONS: 'permissions:check',
@@ -24,6 +25,8 @@ export const IPC = {
   // Timeline
   GET_TIMELINE: 'timeline:get',
   SAVE_TIMELINE: 'timeline:save',
+  GET_STORY: 'story:get',
+  SAVE_STORY: 'story:save',
   GET_KEYFRAMES: 'timeline:get-keyframes',
   GET_SESSION_ASSET: 'timeline:get-session-asset',
 

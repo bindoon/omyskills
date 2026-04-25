@@ -1,8 +1,9 @@
 import { existsSync } from 'fs'
+import { mkdir, writeFile } from 'fs/promises'
 import http from 'http'
 import https from 'https'
 import type { Transcript, TranscriptSegment } from '@shared/types'
-import { uploadToOss } from './oss-uploader'
+import { uploadToOssWithDetails } from './oss-uploader'
 
 const DASHSCOPE_BASE_URL = 'https://dashscope.aliyuncs.com'
 const FUNASR_SUBMIT_PATH = '/api/v1/services/audio/asr/transcription'
@@ -42,6 +43,49 @@ export interface FunAsrResultJson {
   words?: FunAsrWord[]
 }
 
+export interface FunAsrRunOptions {
+  onProgress?: (message: string) => void
+  artifactDir?: string
+}
+
+interface FunAsrArtifacts {
+  sessionId: string
+  audioPath: string
+  startedAt: string
+  upload?: {
+    finishedAt: string
+    objectKey: string
+    bucket: string
+    region: string
+    url: string
+  }
+  submit?: {
+    finishedAt: string
+    taskId: string
+    request: {
+      model: string
+      fileUrl: string
+    }
+  }
+  polls: Array<{
+    polledAt: string
+    status: string
+    response: unknown
+  }>
+  download?: {
+    finishedAt: string
+    transcriptionUrl: string
+  }
+  transcriptionRaw?: unknown
+  rawResult?: FunAsrResultJson
+  mappedTranscript?: Transcript
+  error?: {
+    occurredAt: string
+    message: string
+  }
+  completedAt?: string
+}
+
 export class FunAsrFallbackError extends Error {
   constructor(message: string) {
     super(message)
@@ -50,7 +94,18 @@ export class FunAsrFallbackError extends Error {
 }
 
 export async function submitFunAsrTask(fileUrl: string, apiKey: string): Promise<string> {
-  const response = await requestJson<unknown>({
+  const response = await submitFunAsrTaskWithResponse(fileUrl, apiKey)
+
+  const taskId = extractTaskId(response)
+  if (!taskId) {
+    throw new Error(`FunASR submit response did not include a task_id: ${JSON.stringify(response)}`)
+  }
+
+  return taskId
+}
+
+export async function submitFunAsrTaskWithResponse(fileUrl: string, apiKey: string): Promise<unknown> {
+  return requestJson<unknown>({
     baseUrl: DASHSCOPE_BASE_URL,
     path: FUNASR_SUBMIT_PATH,
     method: 'POST',
@@ -66,19 +121,12 @@ export async function submitFunAsrTask(fileUrl: string, apiKey: string): Promise
       }
     }
   })
-
-  const taskId = extractTaskId(response)
-  if (!taskId) {
-    throw new Error(`FunASR submit response did not include a task_id: ${JSON.stringify(response)}`)
-  }
-
-  return taskId
 }
 
 export async function pollFunAsrTask(
   taskId: string,
   apiKey: string,
-  onPoll?: (status: string) => void
+  onPoll?: (status: string, response: unknown) => void | Promise<void>
 ): Promise<FunAsrResult> {
   const deadline = Date.now() + FUNASR_TIMEOUT_MS
 
@@ -94,7 +142,7 @@ export async function pollFunAsrTask(
 
     const taskStatus = extractTaskStatus(response)
     const normalizedStatus = taskStatus?.toUpperCase() ?? 'UNKNOWN'
-    onPoll?.(normalizedStatus)
+    await onPoll?.(normalizedStatus, response)
 
     if (normalizedStatus === 'SUCCEEDED') {
       const transcriptionUrl = extractTranscriptionUrl(response)
@@ -119,13 +167,13 @@ export async function pollFunAsrTask(
   throw new Error(`FunASR task ${taskId} timed out after ${Math.round(FUNASR_TIMEOUT_MS / 60_000)} minutes`)
 }
 
-export async function downloadTranscriptionResult(transcriptionUrl: string): Promise<FunAsrResultJson> {
-  const response = await requestJson<unknown>({
+export async function downloadTranscriptionResult(transcriptionUrl: string): Promise<{ raw: unknown; normalized: FunAsrResultJson }> {
+  const raw = await requestJson<unknown>({
     absoluteUrl: transcriptionUrl,
     method: 'GET'
   })
 
-  return normalizeFunAsrResultJson(response)
+  return { raw, normalized: normalizeFunAsrResultJson(raw) }
 }
 
 export function mapFunAsrToTranscript(result: FunAsrResultJson): Transcript {
@@ -145,8 +193,9 @@ export async function transcribeWithFunAsr(
   audioPath: string,
   sessionId: string,
   config: FunAsrConfig,
-  onProgress?: (message: string) => void
+  opts: FunAsrRunOptions = {}
 ): Promise<Transcript> {
+  const { onProgress, artifactDir } = opts
   if (!existsSync(audioPath)) {
     throw new FunAsrFallbackError('Audio file is missing, falling back to the visual pipeline.')
   }
@@ -156,30 +205,122 @@ export async function transcribeWithFunAsr(
     throw new FunAsrFallbackError('FunASR or OSS credentials are incomplete, falling back to the visual pipeline.')
   }
 
+  const artifacts: FunAsrArtifacts = {
+    sessionId,
+    audioPath,
+    startedAt: new Date().toISOString(),
+    polls: []
+  }
+
   try {
     onProgress?.('Uploading audio to OSS...')
-    const fileUrl = await uploadToOss(audioPath, {
+    const uploadResult = await uploadToOssWithDetails(audioPath, {
       sessionId,
       accessKeyId: ossAccessKey,
       accessKeySecret: ossSecretKey,
       bucket: ossBucket,
       region: ossRegion
     })
+    artifacts.upload = {
+      finishedAt: new Date().toISOString(),
+      objectKey: uploadResult.objectKey,
+      bucket: uploadResult.bucket,
+      region: uploadResult.region,
+      url: uploadResult.url
+    }
+    await persistFunAsrArtifacts(artifactDir, artifacts)
 
     onProgress?.('Submitting FunASR transcription task...')
-    const taskId = await submitFunAsrTask(fileUrl, funasrApiKey)
+    const submitResponse = await submitFunAsrTaskWithResponse(uploadResult.url, funasrApiKey)
+    const taskId = extractTaskId(submitResponse)
+    if (!taskId) {
+      throw new Error(`FunASR submit response did not include a task_id: ${JSON.stringify(submitResponse)}`)
+    }
+    artifacts.submit = {
+      finishedAt: new Date().toISOString(),
+      taskId,
+      request: {
+        model: 'fun-asr',
+        fileUrl: uploadResult.url
+      }
+    }
+    artifacts.polls.push({
+      polledAt: new Date().toISOString(),
+      status: 'SUBMITTED',
+      response: submitResponse
+    })
+    await persistFunAsrArtifacts(artifactDir, artifacts)
 
     onProgress?.('Waiting for FunASR transcription...')
-    const taskResult = await pollFunAsrTask(taskId, funasrApiKey, (status) => {
+    const taskResult = await pollFunAsrTask(taskId, funasrApiKey, async (status, response) => {
+      artifacts.polls.push({
+        polledAt: new Date().toISOString(),
+        status,
+        response
+      })
+      await persistFunAsrArtifacts(artifactDir, artifacts)
       onProgress?.(`FunASR task status: ${status}`)
     })
 
     onProgress?.('Downloading FunASR transcription result...')
-    const resultJson = await downloadTranscriptionResult(taskResult.transcriptionUrl)
-    return mapFunAsrToTranscript(resultJson)
+    const { raw: transcriptionRaw, normalized: resultJson } = await downloadTranscriptionResult(taskResult.transcriptionUrl)
+    artifacts.download = {
+      finishedAt: new Date().toISOString(),
+      transcriptionUrl: taskResult.transcriptionUrl
+    }
+    artifacts.transcriptionRaw = transcriptionRaw
+    artifacts.rawResult = resultJson
+    const transcript = mapFunAsrToTranscript(resultJson)
+    artifacts.mappedTranscript = transcript
+    artifacts.completedAt = new Date().toISOString()
+    await persistFunAsrArtifacts(artifactDir, artifacts)
+    return transcript
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
+    artifacts.error = {
+      occurredAt: new Date().toISOString(),
+      message
+    }
+    artifacts.completedAt = new Date().toISOString()
+    await persistFunAsrArtifacts(artifactDir, artifacts)
     throw new FunAsrFallbackError(message)
+  }
+}
+
+async function persistFunAsrArtifacts(artifactDir: string | undefined, artifacts: FunAsrArtifacts): Promise<void> {
+  if (!artifactDir) {
+    return
+  }
+
+  await mkdir(artifactDir, { recursive: true })
+
+  await writeFile(
+    `${artifactDir}/trace.json`,
+    JSON.stringify({
+      sessionId: artifacts.sessionId,
+      audioPath: artifacts.audioPath,
+      startedAt: artifacts.startedAt,
+      upload: artifacts.upload,
+      submit: artifacts.submit,
+      download: artifacts.download,
+      error: artifacts.error,
+      completedAt: artifacts.completedAt
+    }, null, 2),
+    'utf-8'
+  )
+
+  await writeFile(`${artifactDir}/poll-history.json`, JSON.stringify(artifacts.polls, null, 2), 'utf-8')
+
+  if (artifacts.transcriptionRaw !== undefined) {
+    await writeFile(`${artifactDir}/transcription-raw.json`, JSON.stringify(artifacts.transcriptionRaw, null, 2), 'utf-8')
+  }
+
+  if (artifacts.rawResult) {
+    await writeFile(`${artifactDir}/raw-result.json`, JSON.stringify(artifacts.rawResult, null, 2), 'utf-8')
+  }
+
+  if (artifacts.mappedTranscript) {
+    await writeFile(`${artifactDir}/transcript.json`, JSON.stringify(artifacts.mappedTranscript, null, 2), 'utf-8')
   }
 }
 
