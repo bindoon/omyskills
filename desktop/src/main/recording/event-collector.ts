@@ -78,6 +78,10 @@ export class EventCollector {
     }
   }
 
+  appendEvent(event: RecordingEvent): void {
+    this.emit(event)
+  }
+
   private emit(event: RecordingEvent): void {
     this.stream?.write(JSON.stringify(event) + '\n')
   }

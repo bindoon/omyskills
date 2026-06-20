@@ -7,11 +7,44 @@ export interface AlignedEntry {
   events: RecordingEvent[]
 }
 
+function isEventAnchorType(event: RecordingEvent): boolean {
+  return event.type === 'action' || event.type === 'observation'
+}
+
+function collectNearbyTranscripts(
+  anchorMs: number,
+  transcriptSegments: TranscriptSegment[],
+  windowMs: number
+): TranscriptSegment[] {
+  const lo = anchorMs - windowMs
+  const hi = anchorMs + windowMs
+  return transcriptSegments.filter(
+    (segment) => segment.startTime <= hi && segment.endTime >= lo
+  )
+}
+
+function collectNearbyEvents(
+  anchorMs: number,
+  events: RecordingEvent[],
+  windowMs: number
+): RecordingEvent[] {
+  const lo = anchorMs - windowMs
+  const hi = anchorMs + windowMs
+  return events.filter((event) => event.timestamp >= lo && event.timestamp <= hi)
+}
+
+function hasNearbyAnchor(
+  timestampMs: number,
+  entries: AlignedEntry[],
+  windowMs: number
+): boolean {
+  return entries.some((entry) => Math.abs(entry.timestampMs - timestampMs) <= windowMs)
+}
+
 /**
  * Merges keyframes, transcript segments, and events into a unified
- * chronological timeline. Each entry is anchored by a keyframe timestamp.
- * Transcript segments and events that fall within ±window of the keyframe
- * are attached to it.
+ * chronological timeline. Keyframe-anchored entries are preferred; when no
+ * keyframe exists nearby, action/observation events become secondary anchors.
  */
 export function alignStreams(opts: {
   keyframes: Keyframe[]
@@ -21,26 +54,27 @@ export function alignStreams(opts: {
 }): AlignedEntry[] {
   const { keyframes, transcriptSegments, events, windowMs = 5000 } = opts
 
-  // Sort all inputs by timestamp
   const sortedKeyframes = [...keyframes].sort((a, b) => a.timestamp - b.timestamp)
 
-  return sortedKeyframes.map((kf) => {
-    const lo = kf.timestamp - windowMs
-    const hi = kf.timestamp + windowMs
+  const entries: AlignedEntry[] = sortedKeyframes.map((keyframe) => ({
+    timestampMs: keyframe.timestamp,
+    keyframe,
+    transcriptSegments: collectNearbyTranscripts(keyframe.timestamp, transcriptSegments, windowMs),
+    events: collectNearbyEvents(keyframe.timestamp, events, windowMs)
+  }))
 
-    const nearbyTranscripts = transcriptSegments.filter(
-      (s) => s.startTime <= hi && s.endTime >= lo
-    )
+  const eventAnchors = events
+    .filter(isEventAnchorType)
+    .filter((event) => !hasNearbyAnchor(event.timestamp, entries, windowMs))
+    .sort((left, right) => left.timestamp - right.timestamp)
 
-    const nearbyEvents = events.filter(
-      (e) => e.timestamp >= lo && e.timestamp <= hi
-    )
+  for (const anchorEvent of eventAnchors) {
+    entries.push({
+      timestampMs: anchorEvent.timestamp,
+      transcriptSegments: collectNearbyTranscripts(anchorEvent.timestamp, transcriptSegments, windowMs),
+      events: collectNearbyEvents(anchorEvent.timestamp, events, windowMs)
+    })
+  }
 
-    return {
-      timestampMs: kf.timestamp,
-      keyframe: kf,
-      transcriptSegments: nearbyTranscripts,
-      events: nearbyEvents
-    }
-  })
+  return entries.sort((left, right) => left.timestampMs - right.timestampMs)
 }

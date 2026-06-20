@@ -3,7 +3,16 @@ import { readFile, writeFile, mkdir } from 'fs/promises'
 import { existsSync } from 'fs'
 import { join } from 'path'
 import { IPC } from '@shared/ipc-channels'
-import type { StartRecordingPayload, StopRecordingResult, StartAnalysisPayload, Keyframe } from '@shared/types'
+import type {
+  StartRecordingPayload,
+  StopRecordingResult,
+  StartAnalysisPayload,
+  Keyframe,
+  AppendRecordingEventPayload,
+  AppendRecordingEventResult,
+  RecordingEvent,
+  KeyframeTrigger
+} from '@shared/types'
 import {
   getScreenSources,
   checkPermissions
@@ -148,6 +157,44 @@ export function registerIpcHandlers(ipcMain: IpcMain): void {
     return { sessionId: activeRecording.sessionId, baseTimestamp: activeRecording.baseTimestamp }
   })
 
+  ipcMain.handle(IPC.APPEND_RECORDING_EVENT, async (_event, payload: AppendRecordingEventPayload) => {
+    if (!activeRecording) {
+      throw new Error('No active recording session')
+    }
+
+    const relativeMs = Date.now() - activeRecording.baseTimestamp
+    let recordingEvent: RecordingEvent
+    let screenshotRef: string | undefined
+
+    if (payload.type === 'action') {
+      if (payload.captureScreenshot !== false) {
+        screenshotRef = await captureActionScreenshot(activeRecording, relativeMs)
+      }
+      recordingEvent = {
+        timestamp: relativeMs,
+        type: 'action',
+        data: {
+          ...payload.data,
+          screenshotRef
+        }
+      }
+    } else {
+      recordingEvent = {
+        timestamp: relativeMs,
+        type: 'observation',
+        data: payload.data
+      }
+    }
+
+    activeRecording.eventCollector.appendEvent(recordingEvent)
+
+    const result: AppendRecordingEventResult = { timestamp: relativeMs }
+    if (screenshotRef) {
+      result.screenshotRef = screenshotRef
+    }
+    return result
+  })
+
   // ── Analysis ──────────────────────────────────────────────────────────────
   ipcMain.handle(IPC.START_ANALYSIS, async (event, payload: StartAnalysisPayload) => {
     const {
@@ -162,7 +209,12 @@ export function registerIpcHandlers(ipcMain: IpcMain): void {
       ossBucket,
       ossRegion,
       intentLlmApiKey,
-      intentLlmBaseUrl
+      intentLlmBaseUrl,
+      deepseekApiKey,
+      deepseekBaseUrl,
+      textModel,
+      visionModel,
+      visionBaseUrl
     } = payload
     const session = getSession(sessionId)
     if (!session) throw new Error(`Session ${sessionId} not found`)
@@ -193,7 +245,12 @@ export function registerIpcHandlers(ipcMain: IpcMain): void {
         ossBucket,
         ossRegion,
         intentLlmApiKey,
-        intentLlmBaseUrl
+        intentLlmBaseUrl,
+        deepseekApiKey,
+        deepseekBaseUrl,
+        textModel,
+        visionModel,
+        visionBaseUrl
       },
       onProgress: (progress) => {
         if (!sender.isDestroyed()) {
@@ -276,13 +333,39 @@ export function registerIpcHandlers(ipcMain: IpcMain): void {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 async function captureAndSaveScreenshot(recording: ActiveRecording): Promise<void> {
-  const { sessionId, baseTimestamp, rendererSender } = recording
-  const relativeMs = Date.now() - baseTimestamp
+  await saveScreenshotKeyframe(recording, {
+    filenamePrefix: 'manual',
+    triggerType: 'manual',
+    relativeMs: Date.now() - recording.baseTimestamp
+  })
+}
+
+async function captureActionScreenshot(
+  recording: ActiveRecording,
+  relativeMs: number
+): Promise<string | undefined> {
+  const filename = await saveScreenshotKeyframe(recording, {
+    filenamePrefix: 'action',
+    triggerType: 'action',
+    relativeMs
+  })
+  return filename ?? undefined
+}
+
+async function saveScreenshotKeyframe(
+  recording: ActiveRecording,
+  opts: {
+    filenamePrefix: 'manual' | 'action'
+    triggerType: KeyframeTrigger
+    relativeMs: number
+  }
+): Promise<string | null> {
+  const { sessionId, rendererSender } = recording
+  const { filenamePrefix, triggerType, relativeMs } = opts
 
   const keyframesDir = getSessionKeyframesDir(sessionId)
   await mkdir(keyframesDir, { recursive: true })
 
-  // Capture screenshot via desktopCapturer (thumbnail = current screen state)
   const sources = await desktopCapturer.getSources({
     types: ['screen'],
     thumbnailSize: { width: 2560, height: 1600 }
@@ -291,14 +374,13 @@ async function captureAndSaveScreenshot(recording: ActiveRecording): Promise<voi
   const screenshot = sources[0]?.thumbnail
   if (!screenshot || screenshot.isEmpty()) {
     console.warn('Screenshot capture: no screen source available')
-    return
+    return null
   }
 
-  const filename = `manual_${relativeMs}.jpg`
+  const filename = `${filenamePrefix}_${relativeMs}.jpg`
   const filePath = join(keyframesDir, filename)
   await writeFile(filePath, screenshot.toJPEG(90))
 
-  // Append to keyframes manifest (create or update)
   const manifestPath = getSessionKeyframesManifestPath(sessionId)
   let keyframes: Keyframe[] = []
   if (existsSync(manifestPath)) {
@@ -310,16 +392,16 @@ async function captureAndSaveScreenshot(recording: ActiveRecording): Promise<voi
     filename,
     timestamp: relativeMs,
     diffScore: 1,
-    triggerType: 'manual'
+    triggerType
   })
-  // Ensure analysis dir exists before writing manifest
   await mkdir(getSessionAnalysisDir(sessionId), { recursive: true })
   await writeFile(manifestPath, JSON.stringify(keyframes, null, 2))
 
-  // Notify renderer for visual feedback
   if (rendererSender && !rendererSender.isDestroyed()) {
     rendererSender.send(IPC.SCREENSHOT_TAKEN, { filename, timestamp: relativeMs })
   }
+
+  return filename
 }
 
 async function autoGenerateTitle(sessionId: string, startTime: number): Promise<string> {

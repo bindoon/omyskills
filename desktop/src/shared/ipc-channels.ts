@@ -7,6 +7,7 @@ export const IPC = {
   STOP_RECORDING: 'recording:stop',
   GET_RECORDING_STATUS: 'recording:get-status',
   SCREENSHOT_TAKEN: 'recording:screenshot-taken',  // main → renderer push
+  APPEND_RECORDING_EVENT: 'recording:append-event',
 
   // Permissions
   CHECK_PERMISSIONS: 'permissions:check',

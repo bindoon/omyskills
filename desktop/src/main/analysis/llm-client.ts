@@ -1,71 +1,67 @@
-import { readFile, writeFile } from 'fs/promises'
-import https from 'https'
-import http from 'http'
+import { writeFile } from 'fs/promises'
+import type { LlmProviderConfig, LlmProviderType } from './llm-provider'
+import { completeText, completeWithImage } from './llm-provider'
 import type { AlignedEntry } from '../processing/data-aligner'
+import type { ActionEvent, ObservationEvent, UrlChangeEvent, WindowChangeEvent } from '@shared/types'
 
 export interface LlmConfig {
+  provider: LlmProviderType
   apiKey: string
-  baseUrl?: string           // default: https://api.anthropic.com
-  fastModel?: string         // lightweight, for frame descriptions
-  strongModel?: string       // powerful, for timeline synthesis
+  baseUrl: string
+  fastModel?: string
+  strongModel?: string
 }
 
+const DEFAULT_ANTHROPIC_BASE_URL = 'https://api.anthropic.com'
 const DEFAULT_FAST_MODEL = 'claude-haiku-4-5'
 const DEFAULT_STRONG_MODEL = 'claude-sonnet-4-5'
 
-// ── Low-level Anthropic API helper ────────────────────────────────────────────
+const FRAME_DESCRIPTION_PROMPT =
+  'Briefly describe what is happening on this screen in 1-2 sentences. Focus on the active application, visible content, and any notable UI elements. Be concise.'
 
-interface AnthropicMessage {
-  role: 'user' | 'assistant'
-  content: Array<{ type: 'text'; text: string } | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } }>
+function toProviderConfig(opts: {
+  config: LlmConfig
+  model: string
+  maxTokens?: number
+}): LlmProviderConfig {
+  return {
+    provider: opts.config.provider,
+    apiKey: opts.config.apiKey,
+    baseUrl: opts.config.baseUrl,
+    model: opts.model,
+    maxTokens: opts.maxTokens
+  }
 }
 
-async function anthropicRequest(opts: {
+export function createAnthropicLlmConfig(opts: {
+  apiKey: string
+  baseUrl?: string
+  fastModel?: string
+  strongModel?: string
+}): LlmConfig {
+  return {
+    provider: 'anthropic',
+    apiKey: opts.apiKey,
+    baseUrl: opts.baseUrl ?? DEFAULT_ANTHROPIC_BASE_URL,
+    fastModel: opts.fastModel ?? DEFAULT_FAST_MODEL,
+    strongModel: opts.strongModel ?? DEFAULT_STRONG_MODEL
+  }
+}
+
+export function createOpenAiCompatibleLlmConfig(opts: {
   apiKey: string
   baseUrl: string
-  model: string
-  messages: AnthropicMessage[]
-  maxTokens?: number
-}): Promise<string> {
-  const { apiKey, baseUrl, model, messages, maxTokens = 2048 } = opts
-  const url = new URL('/v1/messages', baseUrl)
-  const body = JSON.stringify({ model, max_tokens: maxTokens, messages })
-
-  return new Promise((resolve, reject) => {
-    const options = {
-      hostname: url.hostname,
-      port: url.port || (url.protocol === 'https:' ? 443 : 80),
-      path: url.pathname,
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01',
-        'Content-Length': Buffer.byteLength(body)
-      }
-    }
-
-    const transport = url.protocol === 'https:' ? https : http
-    const req = transport.request(options, (res) => {
-      let data = ''
-      res.on('data', (chunk: Buffer) => { data += chunk.toString() })
-      res.on('end', () => {
-        if (res.statusCode && res.statusCode >= 400) {
-          reject(new Error(`LLM API error ${res.statusCode}: ${data}`))
-          return
-        }
-        try {
-          const parsed = JSON.parse(data)
-          resolve(parsed.content?.[0]?.text ?? '')
-        } catch {
-          reject(new Error(`Failed to parse LLM response: ${data}`))
-        }
-      })
-    })
-    req.on('error', reject)
-    req.write(body)
-    req.end()
-  })
+  textModel?: string
+  visionModel?: string
+}): LlmConfig {
+  const model = opts.textModel ?? opts.visionModel ?? 'deepseek-v4-flash'
+  return {
+    provider: 'openai-compatible',
+    apiKey: opts.apiKey,
+    baseUrl: opts.baseUrl,
+    fastModel: opts.visionModel ?? model,
+    strongModel: opts.textModel ?? model
+  }
 }
 
 // ── Frame description (fast model) ────────────────────────────────────────────
@@ -76,33 +72,12 @@ export async function describeFrame(opts: {
   onProgress?: (msg: string) => void
 }): Promise<string> {
   const { framePath, config } = opts
-  const baseUrl = config.baseUrl ?? 'https://api.anthropic.com'
   const model = config.fastModel ?? DEFAULT_FAST_MODEL
 
-  const imageData = await readFile(framePath)
-  const base64 = imageData.toString('base64')
-
-  const description = await anthropicRequest({
-    apiKey: config.apiKey,
-    baseUrl,
-    model,
-    maxTokens: 300,
-    messages: [{
-      role: 'user',
-      content: [
-        {
-          type: 'image',
-          source: { type: 'base64', media_type: 'image/jpeg', data: base64 }
-        },
-        {
-          type: 'text',
-          text: 'Briefly describe what is happening on this screen in 1-2 sentences. Focus on the active application, visible content, and any notable UI elements. Be concise.'
-        }
-      ]
-    }]
-  })
-
-  return description.trim()
+  return completeWithImage(
+    toProviderConfig({ config, model, maxTokens: 300 }),
+    { prompt: FRAME_DESCRIPTION_PROMPT, imagePath: framePath }
+  )
 }
 
 // ── Timeline generation (strong model) ───────────────────────────────────────
@@ -110,33 +85,42 @@ export async function describeFrame(opts: {
 export async function generateTimeline(opts: {
   sessionTitle: string
   entries: AlignedEntry[]
-  frameDescriptions: Map<string, string>  // filename → description
+  frameDescriptions: Map<string, string>
   keyframesDir: string
   config: LlmConfig
 }): Promise<string> {
   const { sessionTitle, entries, frameDescriptions, config } = opts
-  const baseUrl = config.baseUrl ?? 'https://api.anthropic.com'
   const model = config.strongModel ?? DEFAULT_STRONG_MODEL
 
-  // Build a text summary of all aligned entries for the prompt
   const entrySummaries = entries.map((entry, idx) => {
     const ts = formatTimestamp(entry.timestampMs)
     const kfDesc = entry.keyframe ? (frameDescriptions.get(entry.keyframe.filename) ?? '') : ''
     const transcript = entry.transcriptSegments.map((s) => s.text).join(' ')
     const urlEvents = entry.events
-      .filter((e) => e.type === 'url-change')
-      .map((e) => (e as any).data.url)
+      .filter((e): e is UrlChangeEvent => e.type === 'url-change')
+      .map((e) => e.data.url)
       .join(', ')
     const winEvents = entry.events
-      .filter((e) => e.type === 'window-change')
-      .map((e) => (e as any).data.appName)
+      .filter((e): e is WindowChangeEvent => e.type === 'window-change')
+      .map((e) => e.data.appName)
       .join(', ')
+    const actionEvents = entry.events
+      .filter((e): e is ActionEvent => e.type === 'action')
+      .map((e) => `${e.data.actionType}→${e.data.target}`)
+      .join('; ')
+    const observationEvents = entry.events
+      .filter((e): e is ObservationEvent => e.type === 'observation')
+      .map((e) => e.data.content)
+      .join('; ')
 
     const parts = [`[${idx + 1}] T=${ts}`]
+    if (entry.keyframe) parts.push(`Screenshot: ${entry.keyframe.filename}`)
     if (kfDesc) parts.push(`Screen: ${kfDesc}`)
     if (transcript) parts.push(`Voice: "${transcript}"`)
     if (urlEvents) parts.push(`URL: ${urlEvents}`)
     if (winEvents) parts.push(`App: ${winEvents}`)
+    if (actionEvents) parts.push(`Actions: ${actionEvents}`)
+    if (observationEvents) parts.push(`Observations: ${observationEvents}`)
 
     return parts.join(' | ')
   }).join('\n')
@@ -165,16 +149,10 @@ ${entrySummaries}
 
 Generate the timeline now:`.trim()
 
-  return anthropicRequest({
-    apiKey: config.apiKey,
-    baseUrl,
-    model,
-    maxTokens: 4096,
-    messages: [{
-      role: 'user',
-      content: [{ type: 'text', text: `${systemPrompt}\n\n${userPrompt}` }]
-    }]
-  })
+  return completeText(
+    toProviderConfig({ config, model, maxTokens: 4096 }),
+    `${systemPrompt}\n\n${userPrompt}`
+  )
 }
 
 function formatTimestamp(ms: number): string {
@@ -190,9 +168,6 @@ export async function saveTimeline(timelinePath: string, content: string): Promi
 }
 
 // ── Story generation (strong model) ──────────────────────────────────────────
-// story.md is a human-readable, AI-consumable workflow narrative intended to
-// be fed back into an LLM to generate a runnable Skill. Images are embedded
-// as relative references so a Markdown viewer renders them inline.
 
 export async function generateStory(opts: {
   sessionTitle: string
@@ -202,7 +177,6 @@ export async function generateStory(opts: {
   config: LlmConfig
 }): Promise<string> {
   const { sessionTitle, durationMs, storySignalLines, rawTranscriptionLines, config } = opts
-  const baseUrl = config.baseUrl ?? 'https://api.anthropic.com'
   const model = config.strongModel ?? DEFAULT_STRONG_MODEL
 
   const generatedAt = new Date().toISOString().slice(0, 10)
@@ -273,16 +247,10 @@ ${rawTranscriptionLines.length > 0 ? rawTranscriptionLines.join('\n') : '无'}
 
 Generate the story.md content now:`.trim()
 
-  return anthropicRequest({
-    apiKey: config.apiKey,
-    baseUrl,
-    model,
-    maxTokens: 6000,
-    messages: [{
-      role: 'user',
-      content: [{ type: 'text', text: `${systemPrompt}\n\n${userPrompt}` }]
-    }]
-  })
+  return completeText(
+    toProviderConfig({ config, model, maxTokens: 6000 }),
+    `${systemPrompt}\n\n${userPrompt}`
+  )
 }
 
 export async function saveStory(storyPath: string, content: string): Promise<void> {

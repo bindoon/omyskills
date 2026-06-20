@@ -15,7 +15,14 @@ export interface RecordingSession {
 
 // ─── Event Log ──────────────────────────────────────────────────────────────
 
-export type EventType = 'url-change' | 'window-change' | 'file-created' | 'file-modified' | 'file-deleted'
+export type EventType =
+  | 'url-change'
+  | 'window-change'
+  | 'file-created'
+  | 'file-modified'
+  | 'file-deleted'
+  | 'action'
+  | 'observation'
 
 export interface BaseEvent {
   timestamp: number   // ms relative to recording start
@@ -50,11 +57,38 @@ export interface FileEvent extends BaseEvent {
   }
 }
 
-export type RecordingEvent = UrlChangeEvent | WindowChangeEvent | FileEvent
+export type ActionSource = 'human' | 'computer-use'
+
+export interface ActionEvent extends BaseEvent {
+  type: 'action'
+  data: {
+    actionType: string
+    target: string
+    params?: Record<string, unknown>
+    result?: string
+    screenshotRef?: string
+    source: ActionSource
+  }
+}
+
+export interface ObservationEvent extends BaseEvent {
+  type: 'observation'
+  data: {
+    content: string
+    source?: ActionSource
+  }
+}
+
+export type RecordingEvent =
+  | UrlChangeEvent
+  | WindowChangeEvent
+  | FileEvent
+  | ActionEvent
+  | ObservationEvent
 
 // ─── Keyframe ────────────────────────────────────────────────────────────────
 
-export type KeyframeTrigger = 'visual' | 'event' | 'fallback' | 'intent' | 'manual'
+export type KeyframeTrigger = 'visual' | 'event' | 'fallback' | 'intent' | 'manual' | 'action'
 
 export interface Keyframe {
   filename: string        // e.g. "0042.jpg" in analysis/ dir
@@ -126,6 +160,24 @@ export interface StopRecordingResult {
   audioPath?: string
 }
 
+export interface AppendActionEventPayload {
+  type: 'action'
+  data: Omit<ActionEvent['data'], 'screenshotRef'>
+  captureScreenshot?: boolean
+}
+
+export interface AppendObservationEventPayload {
+  type: 'observation'
+  data: ObservationEvent['data']
+}
+
+export type AppendRecordingEventPayload = AppendActionEventPayload | AppendObservationEventPayload
+
+export interface AppendRecordingEventResult {
+  timestamp: number
+  screenshotRef?: string
+}
+
 export interface StartAnalysisPayload {
   sessionId: string
   llmApiKey: string
@@ -139,4 +191,9 @@ export interface StartAnalysisPayload {
   ossRegion?: string
   intentLlmApiKey?: string
   intentLlmBaseUrl?: string
+  deepseekApiKey?: string
+  deepseekBaseUrl?: string
+  textModel?: string
+  visionModel?: string
+  visionBaseUrl?: string
 }

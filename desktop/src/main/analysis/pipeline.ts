@@ -10,6 +10,8 @@ import { alignStreams } from '../processing/data-aligner'
 import { transcribeAudio, saveTranscript } from './whisper-client'
 import { extractIntents } from './intent-extractor'
 import { describeFrame, generateTimeline, saveTimeline, generateStory, saveStory } from './llm-client'
+import { selectFramesForAnalysis } from './frame-budget'
+import { resolveLlmSettings } from './llm-config-resolver'
 import { transcribeWithFunAsr } from './funasr-client'
 import {
   getSessionCombinedMediaPath,
@@ -24,7 +26,7 @@ import {
   getSessionFunAsrDir,
   getSessionStoryPath
 } from '../storage/file-store'
-import type { RecordingEvent, AnalysisProgress, Transcript } from '@shared/types'
+import type { RecordingEvent, AnalysisProgress, Transcript, AudioIntent } from '@shared/types'
 import type { Keyframe } from '@shared/types'
 
 export interface AnalysisConfig {
@@ -39,6 +41,11 @@ export interface AnalysisConfig {
   ossRegion?: string
   intentLlmApiKey?: string
   intentLlmBaseUrl?: string
+  deepseekApiKey?: string
+  deepseekBaseUrl?: string
+  textModel?: string
+  visionModel?: string
+  visionBaseUrl?: string
 }
 
 type ProgressCallback = (progress: AnalysisProgress) => void
@@ -93,6 +100,8 @@ export async function runAnalysis(opts: {
 
   let transcript: Transcript = { segments: [] }
   let keyframes: Keyframe[] = []
+  let intents: AudioIntent[] = []
+  const llmSettings = resolveLlmSettings(config)
 
   if (hasFunAsrConfig(config) && existsSync(audioPath)) {
     try {
@@ -108,7 +117,7 @@ export async function runAnalysis(opts: {
       })
 
       emit('extracting-intents', 'Extracting user intents from transcript...')
-      const intents = await extractIntents(transcript, config)
+      intents = await extractIntents(transcript, llmSettings.intentConfig)
 
       if (!hasVideo) {
         emit('extracting-frames', 'Audio-only session — using manual screenshots as keyframes.')
@@ -188,32 +197,34 @@ export async function runAnalysis(opts: {
 
   // ── Step 5: Describe frames (fast model) ─────────────────────────────────
   const frameDescriptions = new Map<string, string>()
-  if (config.llmApiKey && keyframes.length > 0) {
-    emit('analyzing-frames', `Analyzing ${keyframes.length} keyframes...`, {
-      stageTotal: keyframes.length, stageCurrent: 0
+  const framesForAnalysis = selectFramesForAnalysis(keyframes, intents, events)
+
+  if (llmSettings.hasVisionLlm && framesForAnalysis.length > 0 && llmSettings.visionConfig) {
+    const budgetNote = framesForAnalysis.length < keyframes.length
+      ? ` (budget ${framesForAnalysis.length}/${keyframes.length})`
+      : ''
+    emit('analyzing-frames', `Analyzing ${framesForAnalysis.length} keyframes${budgetNote}...`, {
+      stageTotal: framesForAnalysis.length, stageCurrent: 0
     })
-    for (let i = 0; i < keyframes.length; i++) {
-      const kf = keyframes[i]
+    for (let i = 0; i < framesForAnalysis.length; i++) {
+      const kf = framesForAnalysis[i]
       const framePath = join(keyframesDir, kf.filename)
       try {
         const description = await describeFrame({
           framePath,
-          config: {
-            apiKey: config.llmApiKey,
-            baseUrl: config.llmBaseUrl
-          }
+          config: llmSettings.visionConfig
         })
         frameDescriptions.set(kf.filename, description)
       } catch {
         frameDescriptions.set(kf.filename, '关键帧已保存，本地未生成 AI 截图描述。')
       }
-      emit('analyzing-frames', `Analyzing frames... (${i + 1}/${keyframes.length})`, {
-        stageCurrent: i + 1, stageTotal: keyframes.length,
-        stageProgress: Math.round(((i + 1) / keyframes.length) * 100)
+      emit('analyzing-frames', `Analyzing frames... (${i + 1}/${framesForAnalysis.length})`, {
+        stageCurrent: i + 1, stageTotal: framesForAnalysis.length,
+        stageProgress: Math.round(((i + 1) / framesForAnalysis.length) * 100)
       })
     }
   } else {
-    emit('analyzing-frames', 'No LLM token configured, skipping AI frame descriptions.')
+    emit('analyzing-frames', 'No vision LLM configured, skipping AI frame descriptions.')
   }
 
   const rawTranscriptionEntries = await loadRawTranscriptionEntries(sessionId)
@@ -240,17 +251,14 @@ export async function runAnalysis(opts: {
   // ── Step 7: Generate timeline (strong model) ─────────────────────────────
   emit('generating-timeline', 'Generating timeline document...')
   let timelineMarkdown: string
-  if (config.llmApiKey && aligned.length > 0) {
+  if (llmSettings.hasTextLlm && aligned.length > 0 && llmSettings.textConfig) {
     try {
       timelineMarkdown = await generateTimeline({
         sessionTitle,
         entries: aligned,
         frameDescriptions,
         keyframesDir,
-        config: {
-          apiKey: config.llmApiKey,
-          baseUrl: config.llmBaseUrl
-        }
+        config: llmSettings.textConfig
       })
     } catch {
       timelineMarkdown = buildLocalTimeline({ sessionTitle, durationMs, keyframes, transcript, events })
@@ -264,17 +272,14 @@ export async function runAnalysis(opts: {
   // ── Step 8: Generate story.md (Skill-generation narrative) ───────────────
   emit('generating-timeline', 'Generating workflow story document...')
   let storyMarkdown: string
-  if (config.llmApiKey && storySignalLines.length > 0) {
+  if (llmSettings.hasTextLlm && storySignalLines.length > 0 && llmSettings.textConfig) {
     try {
       storyMarkdown = await generateStory({
         sessionTitle,
         durationMs,
         storySignalLines,
         rawTranscriptionLines,
-        config: {
-          apiKey: config.llmApiKey,
-          baseUrl: config.llmBaseUrl
-        }
+        config: llmSettings.textConfig
       })
     } catch {
       storyMarkdown = buildLocalStory({ sessionTitle, durationMs, storyMoments })
@@ -609,6 +614,12 @@ function formatStorySignalLine(opts: {
 }
 
 function buildStoryStepTitle(moment: StoryMoment, stepNum: number): string {
+  const actionEvent = moment.events.find((event) => event.type === 'action')
+  if (actionEvent?.type === 'action') {
+    const label = `${actionEvent.data.actionType} ${actionEvent.data.target}`.trim()
+    if (label) return truncateText(toStoryTitle(label), 32)
+  }
+
   const url = extractStoryUrl(moment.events)
   const app = extractStoryApp(moment.events)
   const narration = buildStoryNarration(moment)
@@ -621,6 +632,16 @@ function buildStoryStepTitle(moment: StoryMoment, stepNum: number): string {
 }
 
 function buildStoryActionSummary(moment: StoryMoment, stepNum: number): string {
+  const actionEvent = moment.events.find((event) => event.type === 'action')
+  if (actionEvent?.type === 'action') {
+    const actionSummary = formatDetailedEventSummary(actionEvent)
+    const narration = buildStoryNarration(moment)
+    if (narration) {
+      return `${ensureSentence(narration)} 同时，${lowercaseLeading(actionSummary)}。`
+    }
+    return `${actionSummary}。`
+  }
+
   const url = extractStoryUrl(moment.events)
   const app = extractStoryApp(moment.events)
   const eventText = moment.events.map(formatDetailedEventSummary).join('；')
@@ -753,6 +774,19 @@ function formatDetailedEventSummary(event: RecordingEvent): string {
   if (event.type === 'window-change') {
     return `切换到应用 ${truncateText(event.data.appName || event.data.windowTitle, 80)}`
   }
+  if (event.type === 'action') {
+    const parts = [`执行 ${event.data.actionType} → ${truncateText(event.data.target, 80)}`]
+    if (event.data.result) {
+      parts.push(`结果 ${truncateText(event.data.result, 80)}`)
+    }
+    if (event.data.screenshotRef) {
+      parts.push(`截图 ${event.data.screenshotRef}`)
+    }
+    return parts.join('，')
+  }
+  if (event.type === 'observation') {
+    return `观察 ${truncateText(event.data.content, 120)}`
+  }
   return `文件事件 ${truncateText(event.data.filename, 80)}`
 }
 
@@ -877,6 +911,12 @@ function formatEventSummary(event: RecordingEvent): string {
   }
   if (event.type === 'window-change') {
     return `切换到应用 ${(event.data.appName || event.data.windowTitle).slice(0, 80)}`
+  }
+  if (event.type === 'action') {
+    return `操作 ${event.data.actionType} → ${event.data.target.slice(0, 80)}`
+  }
+  if (event.type === 'observation') {
+    return `观察 ${event.data.content.slice(0, 80)}`
   }
   return `文件事件 ${event.data.filename}`
 }
