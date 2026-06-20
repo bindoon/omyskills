@@ -178,6 +178,48 @@ export interface AppendRecordingEventResult {
   screenshotRef?: string
 }
 
+// ─── Skill Spec ──────────────────────────────────────────────────────────────
+
+export type ExecutionLayer = 'api' | 'dom' | 'accessibility' | 'computer-use' | 'manual'
+
+export interface SkillInput {
+  name: string
+  type: 'string' | 'number' | 'boolean' | 'file' | 'date'
+  description: string
+  required?: boolean
+  defaultValue?: string | number | boolean
+}
+
+export interface SkillStepVerify {
+  type: string
+  assertion: string
+}
+
+export interface SkillExecutionRoute {
+  primary: ExecutionLayer
+  fallbacks: ExecutionLayer[]
+}
+
+export interface SkillStep {
+  order: number
+  title: string
+  description: string
+  narration?: string
+  executionRoute: SkillExecutionRoute
+  verify?: SkillStepVerify
+  screenshotRef?: string
+  events?: string[]
+}
+
+export interface SkillSpec {
+  title: string
+  version: string
+  inputs: SkillInput[]
+  steps: SkillStep[]
+}
+
+// ─── IPC Payload Types (continued) ───────────────────────────────────────────
+
 export interface StartAnalysisPayload {
   sessionId: string
   llmApiKey: string

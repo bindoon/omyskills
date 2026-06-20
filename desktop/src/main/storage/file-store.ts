@@ -60,6 +60,14 @@ export function getSessionStoryPath(sessionId: string): string {
   return join(getSessionDir(sessionId), 'analysis', 'story.md')
 }
 
+export function getSessionSkillPath(sessionId: string): string {
+  return join(getSessionDir(sessionId), 'analysis', 'skill.md')
+}
+
+export function getSessionSkillJsonPath(sessionId: string): string {
+  return join(getSessionDir(sessionId), 'analysis', 'skill.json')
+}
+
 export function resolveSessionAssetPath(sessionId: string, relativePath: string): string {
   const sessionDir = getSessionDir(sessionId)
   const normalizedPath = relativePath.replace(/^\/+/, '')
