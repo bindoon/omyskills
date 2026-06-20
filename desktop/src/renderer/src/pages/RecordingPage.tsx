@@ -23,6 +23,15 @@ const LS_OSS_BUCKET = 'omyskills_oss_bucket'
 const LS_OSS_REGION = 'omyskills_oss_region'
 const LS_INTENT_LLM_API_KEY = 'omyskills_intent_llm_api_key'
 const LS_INTENT_LLM_BASE_URL = 'omyskills_intent_llm_base_url'
+const LS_DEEPSEEK_API_KEY = 'omyskills_deepseek_api_key'
+const LS_DEEPSEEK_BASE_URL = 'omyskills_deepseek_base_url'
+const LS_TEXT_MODEL = 'omyskills_text_model'
+const LS_VISION_MODEL = 'omyskills_vision_model'
+const LS_VISION_BASE_URL = 'omyskills_vision_base_url'
+const DEFAULT_DEEPSEEK_BASE_URL = 'https://api.deepseek.com'
+const DEFAULT_VISION_BASE_URL = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+const DEFAULT_TEXT_MODEL = 'deepseek-v4-flash'
+const DEFAULT_VISION_MODEL = 'qwen3-vl-flash'
 
 export default function RecordingPage(): JSX.Element {
   const navigate = useNavigate()
@@ -44,6 +53,15 @@ export default function RecordingPage(): JSX.Element {
   const [ossRegion, setOssRegion] = useState(() => localStorage.getItem(LS_OSS_REGION) ?? '')
   const [intentLlmApiKey, setIntentLlmApiKey] = useState(() => localStorage.getItem(LS_INTENT_LLM_API_KEY) ?? '')
   const [intentLlmBaseUrl, setIntentLlmBaseUrl] = useState(() => localStorage.getItem(LS_INTENT_LLM_BASE_URL) ?? '')
+  const [deepseekApiKey, setDeepseekApiKey] = useState(() => localStorage.getItem(LS_DEEPSEEK_API_KEY) ?? '')
+  const [deepseekBaseUrl, setDeepseekBaseUrl] = useState(
+    () => localStorage.getItem(LS_DEEPSEEK_BASE_URL) ?? DEFAULT_DEEPSEEK_BASE_URL
+  )
+  const [textModel, setTextModel] = useState(() => localStorage.getItem(LS_TEXT_MODEL) ?? '')
+  const [visionModel, setVisionModel] = useState(() => localStorage.getItem(LS_VISION_MODEL) ?? '')
+  const [visionBaseUrl, setVisionBaseUrl] = useState(
+    () => localStorage.getItem(LS_VISION_BASE_URL) ?? DEFAULT_VISION_BASE_URL
+  )
 
   function saveLlmKey(v: string): void { setLlmApiKey(v); localStorage.setItem(LS_LLM_KEY, v) }
   function saveWhisperKey(v: string): void { setWhisperApiKey(v); localStorage.setItem(LS_WHISPER_KEY, v) }
@@ -54,6 +72,11 @@ export default function RecordingPage(): JSX.Element {
   function saveOssRegion(v: string): void { setOssRegion(v); localStorage.setItem(LS_OSS_REGION, v) }
   function saveIntentLlmApiKey(v: string): void { setIntentLlmApiKey(v); localStorage.setItem(LS_INTENT_LLM_API_KEY, v) }
   function saveIntentLlmBaseUrl(v: string): void { setIntentLlmBaseUrl(v); localStorage.setItem(LS_INTENT_LLM_BASE_URL, v) }
+  function saveDeepseekApiKey(v: string): void { setDeepseekApiKey(v); localStorage.setItem(LS_DEEPSEEK_API_KEY, v) }
+  function saveDeepseekBaseUrl(v: string): void { setDeepseekBaseUrl(v); localStorage.setItem(LS_DEEPSEEK_BASE_URL, v) }
+  function saveTextModel(v: string): void { setTextModel(v); localStorage.setItem(LS_TEXT_MODEL, v) }
+  function saveVisionModel(v: string): void { setVisionModel(v); localStorage.setItem(LS_VISION_MODEL, v) }
+  function saveVisionBaseUrl(v: string): void { setVisionBaseUrl(v); localStorage.setItem(LS_VISION_BASE_URL, v) }
 
   // Listen for analysis progress from main process
   useEffect(() => {
@@ -118,7 +141,12 @@ export default function RecordingPage(): JSX.Element {
       ossBucket: ossBucket || undefined,
       ossRegion: ossRegion || undefined,
       intentLlmApiKey: intentLlmApiKey || undefined,
-      intentLlmBaseUrl: intentLlmBaseUrl || undefined
+      intentLlmBaseUrl: intentLlmBaseUrl || undefined,
+      deepseekApiKey: deepseekApiKey || undefined,
+      deepseekBaseUrl: deepseekBaseUrl || undefined,
+      textModel: textModel || undefined,
+      visionModel: visionModel || undefined,
+      visionBaseUrl: visionBaseUrl || undefined
     }
 
     await window.api.invoke(IPC.START_ANALYSIS, payload)
@@ -258,6 +286,58 @@ export default function RecordingPage(): JSX.Element {
           </div>
 
           <div className="settings-group">
+            <h3>国内模型（DeepSeek / DashScope 视觉）</h3>
+            <p className="settings-help">
+              配置 DeepSeek 后，timeline / story / intent 将优先走 OpenAI-compatible 文本模型；配置视觉模型后，关键帧识图走 DashScope compatible-mode。
+            </p>
+            <div className="form-row">
+              <label>DeepSeek API Key</label>
+              <input
+                type="password"
+                placeholder="sk-..."
+                value={deepseekApiKey}
+                onChange={(e) => saveDeepseekApiKey(e.target.value)}
+              />
+            </div>
+            <div className="form-row">
+              <label>DeepSeek Base URL</label>
+              <input
+                type="text"
+                placeholder={DEFAULT_DEEPSEEK_BASE_URL}
+                value={deepseekBaseUrl}
+                onChange={(e) => saveDeepseekBaseUrl(e.target.value)}
+              />
+            </div>
+            <div className="form-row">
+              <label>文本模型（timeline / story / intent）</label>
+              <input
+                type="text"
+                placeholder={DEFAULT_TEXT_MODEL}
+                value={textModel}
+                onChange={(e) => saveTextModel(e.target.value)}
+              />
+            </div>
+            <div className="form-row">
+              <label>视觉模型（关键帧识图，复用上方 DashScope Key）</label>
+              <input
+                type="text"
+                placeholder={DEFAULT_VISION_MODEL}
+                value={visionModel}
+                onChange={(e) => saveVisionModel(e.target.value)}
+              />
+            </div>
+            <div className="form-row">
+              <label>DashScope 视觉 Base URL</label>
+              <input
+                type="text"
+                placeholder={DEFAULT_VISION_BASE_URL}
+                value={visionBaseUrl}
+                onChange={(e) => saveVisionBaseUrl(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="settings-group">
             <h3>意图分析模型</h3>
             <p className="settings-help">可选。留空时会直接把 transcript 段落映射为意图点。</p>
             <div className="form-row">
@@ -307,7 +387,7 @@ export default function RecordingPage(): JSX.Element {
         )}
       </div>
       {error && <p className="error-msg">{error}</p>}
-      {!llmApiKey && (
+      {!llmApiKey && !deepseekApiKey && (
         <p className="warn-msg">⚠ 未配置 API Key，录制后将跳过 AI 分析。点击右上角 ⚙ 配置。</p>
       )}
       <button className="btn-primary" onClick={handleStartClick}>开始录制</button>

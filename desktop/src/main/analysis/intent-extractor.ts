@@ -1,13 +1,16 @@
-import http from 'http'
-import https from 'https'
 import type { AudioIntent, AudioIntentType, Transcript, TranscriptSegment } from '@shared/types'
+import type { LlmProviderType } from './llm-provider'
+import { completeText } from './llm-provider'
 
-const DEFAULT_INTENT_MODEL = 'claude-opus-4-7'
+const DEFAULT_INTENT_MODEL_ANTHROPIC = 'claude-opus-4-7'
+const DEFAULT_INTENT_MODEL_OPENAI = 'deepseek-v4-flash'
 const MAX_INTENT_COUNT = 20
 
 export interface IntentExtractionConfig {
   intentLlmApiKey?: string
   intentLlmBaseUrl?: string
+  intentLlmProvider?: LlmProviderType
+  intentLlmModel?: string
 }
 
 export async function extractIntents(
@@ -23,15 +26,19 @@ export async function extractIntents(
   }
 
   const prompt = buildIntentPrompt(transcript)
+  const provider = config.intentLlmProvider ?? 'anthropic'
+  const model = config.intentLlmModel ?? (
+    provider === 'openai-compatible' ? DEFAULT_INTENT_MODEL_OPENAI : DEFAULT_INTENT_MODEL_ANTHROPIC
+  )
 
   try {
-    const response = await anthropicTextRequest({
+    const response = await completeText({
+      provider,
       apiKey: config.intentLlmApiKey,
       baseUrl: config.intentLlmBaseUrl,
-      model: DEFAULT_INTENT_MODEL,
-      maxTokens: 2048,
-      prompt
-    })
+      model,
+      maxTokens: 2048
+    }, prompt)
 
     const parsed = parseIntentResponse(response)
     if (parsed.length === 0) {
@@ -121,68 +128,6 @@ function limitIntents(intents: AudioIntent[]): AudioIntent[] {
     .slice()
     .sort((left, right) => left.timestampMs - right.timestampMs)
     .slice(0, MAX_INTENT_COUNT)
-}
-
-async function anthropicTextRequest(opts: {
-  apiKey: string
-  baseUrl: string
-  model: string
-  maxTokens: number
-  prompt: string
-}): Promise<string> {
-  const { apiKey, baseUrl, model, maxTokens, prompt } = opts
-  const url = new URL('/v1/messages', baseUrl)
-  const body = JSON.stringify({
-    model,
-    max_tokens: maxTokens,
-    messages: [{
-      role: 'user',
-      content: [{ type: 'text', text: prompt }]
-    }]
-  })
-
-  return new Promise((resolve, reject) => {
-    const transport = url.protocol === 'https:' ? https : http
-    const req = transport.request({
-      hostname: url.hostname,
-      port: url.port || (url.protocol === 'https:' ? 443 : 80),
-      path: `${url.pathname}${url.search}`,
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(body),
-        'x-api-key': apiKey,
-        'anthropic-version': '2023-06-01'
-      }
-    }, (res) => {
-      let data = ''
-      res.on('data', (chunk: Buffer) => { data += chunk.toString() })
-      res.on('end', () => {
-        if (res.statusCode && res.statusCode >= 400) {
-          reject(new Error(`Intent LLM API error ${res.statusCode}: ${data}`))
-          return
-        }
-
-        try {
-          const parsed = JSON.parse(data) as {
-            content?: Array<{ text?: string }>
-          }
-          const text = parsed.content?.[0]?.text ?? ''
-          if (!text.trim()) {
-            reject(new Error('Intent LLM returned empty content'))
-            return
-          }
-          resolve(text)
-        } catch {
-          reject(new Error(`Failed to parse intent LLM response: ${data}`))
-        }
-      })
-    })
-
-    req.on('error', reject)
-    req.write(body)
-    req.end()
-  })
 }
 
 function inferIntentType(text: string): AudioIntentType {
