@@ -2,7 +2,15 @@ import { writeFile } from 'fs/promises'
 import type { LlmProviderConfig, LlmProviderType } from './llm-provider'
 import { completeText, completeWithImage } from './llm-provider'
 import type { AlignedEntry } from '../processing/data-aligner'
-import type { ActionEvent, ObservationEvent, UrlChangeEvent, WindowChangeEvent } from '@shared/types'
+import type {
+  ActionEvent,
+  ExecutionLayer,
+  ObservationEvent,
+  SkillSpec,
+  SkillStep,
+  UrlChangeEvent,
+  WindowChangeEvent
+} from '@shared/types'
 
 export interface LlmConfig {
   provider: LlmProviderType
@@ -255,6 +263,350 @@ Generate the story.md content now:`.trim()
 
 export async function saveStory(storyPath: string, content: string): Promise<void> {
   await writeFile(storyPath, content, 'utf-8')
+}
+
+// ── Skill generation (strong model) ───────────────────────────────────────────
+
+const VALID_EXECUTION_LAYERS: ExecutionLayer[] = ['api', 'dom', 'accessibility', 'computer-use', 'manual']
+const MAX_SKILL_SCREENSHOTS = 18
+
+export interface GenerateSkillResult {
+  skillMd: string
+  skillSpec: SkillSpec
+}
+
+export async function generateSkill(opts: {
+  sessionTitle: string
+  durationMs: number
+  storyMarkdown: string
+  storySignalLines: string[]
+  availableScreenshots: string[]
+  config: LlmConfig
+}): Promise<GenerateSkillResult> {
+  const { sessionTitle, durationMs, storyMarkdown, storySignalLines, availableScreenshots, config } = opts
+  const model = config.strongModel ?? DEFAULT_STRONG_MODEL
+  const generatedAt = new Date().toISOString().slice(0, 10)
+  const durationLabel = formatDuration(durationMs)
+  const screenshotList = availableScreenshots.slice(0, MAX_SKILL_SCREENSHOTS)
+
+  const systemPrompt = `You are OMySkills, an AI that converts workflow recordings into executable enterprise Skills. Output must be precise, auditable, and suitable for automation runtimes. Use Chinese for human-readable text.`
+
+  const userPrompt = `
+Convert the following workflow recording into an executable Skill package (skill.md + skill.json).
+
+**Recording title**: ${sessionTitle}
+**Duration**: ${durationLabel}
+**Generated**: ${generatedAt}
+**Available screenshot refs** (use ONLY these filenames, at most ${MAX_SKILL_SCREENSHOTS} total across all steps):
+${screenshotList.length > 0 ? screenshotList.map((f) => `- keyframes/${f}`).join('\n') : '- (none)'}
+
+**Workflow story (story.md)**:
+${storyMarkdown}
+
+**Chronological workflow signals** (voice intent is PRIMARY semantics; events/screenshots are supporting evidence):
+${storySignalLines.length > 0 ? storySignalLines.join('\n') : '无'}
+
+**Semantic priority rules**:
+1. User voice/narration defines step intent, rules, judgments, and exceptions
+2. Structured events (actions, URL/window changes, observations) provide execution evidence
+3. Screenshots are optional step evidence — reference at most ${MAX_SKILL_SCREENSHOTS} unique screenshots
+4. Each step MUST include executionRoute with primary layer and ordered fallbacks
+5. Each step SHOULD include verify assertion when outcome can be checked
+
+**Execution layers** (pick the ideal primary, list fallbacks in degradation order):
+- api: REST/GraphQL or vendor SDK call
+- dom: browser DOM automation (click, type, select)
+- accessibility: OS/browser accessibility tree
+- computer-use: vision+mouse keyboard agent
+- manual: requires human judgment
+
+**Output format** — respond with EXACTLY these two sections, no extra text:
+
+===SKILL_JSON===
+{
+  "title": "<Chinese skill title>",
+  "version": "1.0.0",
+  "inputs": [{ "name": "...", "type": "string|number|boolean|file|date", "description": "...", "required": true }],
+  "steps": [{
+    "order": 1,
+    "title": "<step title from voice intent>",
+    "description": "<what to do, incorporating voice rules/judgments>",
+    "narration": "<original voice intent if any>",
+    "executionRoute": { "primary": "dom", "fallbacks": ["accessibility", "computer-use", "manual"] },
+    "verify": { "type": "url-matches|element-visible|text-present|file-exists|custom", "assertion": "<checkable condition>" },
+    "screenshotRef": "keyframes/<filename>.jpg",
+    "events": ["<brief event evidence>"]
+  }]
+}
+
+===SKILL_MD===
+# Skill：<title>
+
+> 适用场景 | 输入变量 | 版本 | 生成时间
+
+## 何时使用
+(when-to-use paragraph in Chinese)
+
+## 输入变量
+(table or list of inputs)
+
+## 操作步骤
+### 步骤 1 — <title>
+![步骤 1](keyframes/<filename>)  (only if screenshot exists)
+**执行方式：** primary → fallbacks
+**操作说明：** ...
+**语音意图：** ...
+**验证：** ...
+**规则/判断：** (if conditional logic from voice)
+
+## 验证清单
+- step-by-step verify summary
+
+Generate the Skill now:`.trim()
+
+  const raw = await completeText(
+    toProviderConfig({ config, model, maxTokens: 8000 }),
+    `${systemPrompt}\n\n${userPrompt}`
+  )
+
+  return parseSkillResponse(raw, sessionTitle, screenshotList)
+}
+
+export function parseSkillResponse(
+  raw: string,
+  fallbackTitle: string,
+  allowedScreenshots: string[]
+): GenerateSkillResult {
+  const jsonMatch = raw.match(/===SKILL_JSON===\s*([\s\S]*?)\s*===SKILL_MD===/)
+  const mdMatch = raw.match(/===SKILL_MD===\s*([\s\S]*)$/)
+
+  let skillSpec: SkillSpec
+  let skillMd: string
+
+  if (jsonMatch) {
+    try {
+      const parsed = JSON.parse(jsonMatch[1].trim()) as Partial<SkillSpec>
+      skillSpec = normalizeSkillSpec(parsed, fallbackTitle, allowedScreenshots)
+    } catch {
+      skillSpec = buildMinimalSkillSpec(fallbackTitle, allowedScreenshots)
+    }
+  } else {
+    skillSpec = buildMinimalSkillSpec(fallbackTitle, allowedScreenshots)
+  }
+
+  if (mdMatch && mdMatch[1].trim()) {
+    skillMd = mdMatch[1].trim()
+  } else {
+    skillMd = renderSkillMarkdown(skillSpec)
+  }
+
+  skillSpec = enforceScreenshotBudget(skillSpec, allowedScreenshots)
+  return { skillMd, skillSpec }
+}
+
+export function buildLocalSkill(opts: {
+  sessionTitle: string
+  durationMs: number
+  storySignalLines: string[]
+  availableScreenshots: string[]
+}): GenerateSkillResult {
+  const { sessionTitle, durationMs, storySignalLines, availableScreenshots } = opts
+  const title = sessionTitle || '未命名流程'
+  const steps: SkillStep[] = storySignalLines.slice(0, 30).map((line, index) => {
+    const narrationMatch = line.match(/Narration="([^"]*)"/)
+    const screenshotMatch = line.match(/Screenshot=([^\s|]+)/)
+    const eventsMatch = line.match(/Events=([^|]+)/)
+    const narration = narrationMatch?.[1]
+    const screenshotFilename = screenshotMatch?.[1]
+    const screenshotRef = screenshotFilename && availableScreenshots.includes(screenshotFilename)
+      ? `keyframes/${screenshotFilename}`
+      : undefined
+
+    return {
+      order: index + 1,
+      title: narration ? truncateSkillText(narration, 40) : `步骤 ${index + 1}`,
+      description: narration ?? line,
+      narration,
+      executionRoute: inferExecutionRoute(line),
+      verify: narration
+        ? { type: 'custom', assertion: `确认已完成：${truncateSkillText(narration, 80)}` }
+        : undefined,
+      screenshotRef,
+      events: eventsMatch ? [eventsMatch[1].trim()] : undefined
+    }
+  })
+
+  const skillSpec = enforceScreenshotBudget({
+    title,
+    version: '1.0.0',
+    inputs: [],
+    steps
+  }, availableScreenshots)
+
+  const generatedAt = new Date().toISOString().slice(0, 10)
+  const durationLabel = formatDuration(durationMs)
+
+  let skillMd = `# Skill：${title}\n\n`
+  skillMd += `> 录制时长：${durationLabel} | 步骤数：${steps.length} | 版本：1.0.0 | 生成时间：${generatedAt}\n\n`
+  skillMd += `## 何时使用\n\n基于录制「${title}」生成的可执行操作规程。\n\n`
+  skillMd += `## 操作步骤\n\n`
+  skillMd += renderSkillStepsMarkdown(skillSpec.steps)
+  skillMd += `\n## 验证清单\n\n`
+  skillSpec.steps.forEach((step) => {
+    if (step.verify) {
+      skillMd += `- 步骤 ${step.order}：${step.verify.assertion}\n`
+    }
+  })
+
+  return { skillMd, skillSpec }
+}
+
+function normalizeSkillSpec(
+  parsed: Partial<SkillSpec>,
+  fallbackTitle: string,
+  allowedScreenshots: string[]
+): SkillSpec {
+  const allowedSet = new Set(allowedScreenshots.map((f) => `keyframes/${f}`))
+  const steps = (parsed.steps ?? []).map((step, index) => normalizeSkillStep(step, index + 1, allowedSet))
+
+  return {
+    title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : fallbackTitle,
+    version: typeof parsed.version === 'string' ? parsed.version : '1.0.0',
+    inputs: Array.isArray(parsed.inputs) ? parsed.inputs.filter(isValidSkillInput) : [],
+    steps
+  }
+}
+
+function normalizeSkillStep(
+  step: Partial<SkillStep>,
+  defaultOrder: number,
+  allowedScreenshots: Set<string>
+): SkillStep {
+  const screenshotRef = typeof step.screenshotRef === 'string' && allowedScreenshots.has(step.screenshotRef)
+    ? step.screenshotRef
+    : undefined
+
+  return {
+    order: typeof step.order === 'number' ? step.order : defaultOrder,
+    title: typeof step.title === 'string' ? step.title : `步骤 ${defaultOrder}`,
+    description: typeof step.description === 'string' ? step.description : '',
+    narration: typeof step.narration === 'string' ? step.narration : undefined,
+    executionRoute: normalizeExecutionRoute(step.executionRoute),
+    verify: step.verify && typeof step.verify.type === 'string' && typeof step.verify.assertion === 'string'
+      ? { type: step.verify.type, assertion: step.verify.assertion }
+      : undefined,
+    screenshotRef,
+    events: Array.isArray(step.events) ? step.events.filter((e): e is string => typeof e === 'string') : undefined
+  }
+}
+
+function normalizeExecutionRoute(route: Partial<SkillStep['executionRoute']> | undefined): SkillStep['executionRoute'] {
+  const primary = isExecutionLayer(route?.primary) ? route.primary : 'manual'
+  const fallbacks = Array.isArray(route?.fallbacks)
+    ? route.fallbacks.filter(isExecutionLayer).filter((layer) => layer !== primary)
+    : ['computer-use', 'manual'].filter((layer) => layer !== primary) as ExecutionLayer[]
+
+  return { primary, fallbacks }
+}
+
+function isExecutionLayer(value: unknown): value is ExecutionLayer {
+  return typeof value === 'string' && VALID_EXECUTION_LAYERS.includes(value as ExecutionLayer)
+}
+
+function isValidSkillInput(input: unknown): input is SkillSpec['inputs'][number] {
+  if (!input || typeof input !== 'object') return false
+  const record = input as Record<string, unknown>
+  return typeof record.name === 'string' && typeof record.description === 'string'
+}
+
+function enforceScreenshotBudget(spec: SkillSpec, allowedScreenshots: string[]): SkillSpec {
+  const allowedSet = new Set(allowedScreenshots.map((f) => `keyframes/${f}`))
+  const used = new Set<string>()
+  let count = 0
+
+  const steps = spec.steps.map((step) => {
+    if (!step.screenshotRef || !allowedSet.has(step.screenshotRef)) {
+      return { ...step, screenshotRef: undefined }
+    }
+    if (used.has(step.screenshotRef) || count >= MAX_SKILL_SCREENSHOTS) {
+      return { ...step, screenshotRef: undefined }
+    }
+    used.add(step.screenshotRef)
+    count++
+    return step
+  })
+
+  return { ...spec, steps }
+}
+
+function buildMinimalSkillSpec(title: string, _allowedScreenshots: string[]): SkillSpec {
+  return {
+    title,
+    version: '1.0.0',
+    inputs: [],
+    steps: [{
+      order: 1,
+      title: '执行录制的操作流程',
+      description: '请根据 story.md 补充详细步骤。',
+      executionRoute: { primary: 'manual', fallbacks: [] }
+    }]
+  }
+}
+
+function renderSkillMarkdown(spec: SkillSpec): string {
+  let md = `# Skill：${spec.title}\n\n`
+  md += `> 版本：${spec.version} | 步骤数：${spec.steps.length}\n\n`
+  if (spec.inputs.length > 0) {
+    md += `## 输入变量\n\n`
+    spec.inputs.forEach((input) => {
+      md += `- **${input.name}** (${input.type})：${input.description}\n`
+    })
+    md += '\n'
+  }
+  md += `## 操作步骤\n\n`
+  md += renderSkillStepsMarkdown(spec.steps)
+  return md
+}
+
+function renderSkillStepsMarkdown(steps: SkillStep[]): string {
+  return steps.map((step) => {
+    const lines: string[] = []
+    lines.push(`### 步骤 ${step.order} — ${step.title}`)
+    lines.push('')
+    if (step.screenshotRef) {
+      lines.push(`![步骤 ${step.order}](${step.screenshotRef})`)
+      lines.push('')
+    }
+    const route = [step.executionRoute.primary, ...step.executionRoute.fallbacks].join(' → ')
+    lines.push(`**执行方式：** ${route}`)
+    lines.push(`**操作说明：** ${step.description}`)
+    if (step.narration) lines.push(`**语音意图：** ${step.narration}`)
+    if (step.verify) lines.push(`**验证：** ${step.verify.type} — ${step.verify.assertion}`)
+    if (step.events?.length) lines.push(`**事件证据：** ${step.events.join('；')}`)
+    lines.push('')
+    lines.push('---')
+    lines.push('')
+    return lines.join('\n')
+  }).join('\n')
+}
+
+function inferExecutionRoute(signalLine: string): SkillStep['executionRoute'] {
+  if (/URL=|Actions=|App=/.test(signalLine)) {
+    return { primary: 'dom', fallbacks: ['accessibility', 'computer-use', 'manual'] }
+  }
+  return { primary: 'manual', fallbacks: ['computer-use'] }
+}
+
+function truncateSkillText(value: string, maxLength: number): string {
+  return value.length > maxLength ? `${value.slice(0, maxLength - 1)}…` : value
+}
+
+export async function saveSkill(skillPath: string, content: string): Promise<void> {
+  await writeFile(skillPath, content, 'utf-8')
+}
+
+export async function saveSkillSpec(skillJsonPath: string, spec: SkillSpec): Promise<void> {
+  await writeFile(skillJsonPath, JSON.stringify(spec, null, 2), 'utf-8')
 }
 
 function formatDuration(ms: number): string {
