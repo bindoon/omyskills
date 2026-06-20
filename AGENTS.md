@@ -6,7 +6,7 @@ This file provides context and conventions for AI coding agents (GitHub Copilot,
 
 ## Project Purpose
 
-OMySkills is a cross-platform Electron desktop app that records a user's workflow (screen + audio + browser URLs + window events), extracts keyframes, transcribes audio via Whisper or Alibaba Cloud FunASR, and generates structured timeline documents using Claude. Audio-only mode lets users record without screen capture and use manual screenshots instead. The goal is to help non-technical SMB users document and automate their workflows.
+OMySkills is a cross-platform Electron desktop app that records a user's workflow (screen + audio + browser URLs + window events + structured action/observation events), extracts keyframes, transcribes audio via Whisper or Alibaba Cloud FunASR, and generates timeline, story, and executable Skill documents (skill.md + skill.json). Text generation uses Anthropic or DeepSeek (OpenAI-compatible); frame descriptions use Anthropic or DashScope vision. Audio-only mode lets users record without screen capture and use manual screenshots instead. The goal is to help non-technical SMB users document and automate their workflows.
 
 ---
 
@@ -138,9 +138,37 @@ The pipeline uses FunASR when all five OSS + DashScope keys are configured. Two 
 | `omyskills_intent_llm_api_key` | No | Intent extraction model API key |
 | `omyskills_intent_llm_base_url` | No | Intent extraction model base URL |
 
-Flow: OSS upload → DashScope async transcription → intent extraction (LLM) → intent-driven keyframe extraction → Claude Haiku/Sonnet timeline generation.
+Flow: OSS upload → DashScope async transcription → intent extraction (LLM) → intent-driven keyframe extraction → timeline / story / skill generation (Anthropic or DeepSeek text; DashScope or Anthropic vision).
 
 When FunASR config is absent, the pipeline falls back to OpenAI Whisper + visual keyframe selection.
+
+### Domestic AI Stack (DeepSeek / DashScope Vision)
+
+| localStorage key | Required | Purpose |
+|------------------|----------|---------|
+| `omyskills_deepseek_api_key` | No* | DeepSeek text model (timeline/story/intent/skill) |
+| `omyskills_deepseek_base_url` | No | DeepSeek API base (default `https://api.deepseek.com`) |
+| `omyskills_text_model` | No | Text model id (default `deepseek-v4-flash`) |
+| `omyskills_vision_model` | No | DashScope vision model for `describeFrame` |
+| `omyskills_vision_base_url` | No | Vision API base (default DashScope compatible-mode) |
+
+\*When DeepSeek is configured, it takes priority over Anthropic for text; intent extraction also uses DeepSeek. Vision requires `omyskills_dashscope_api_key` (FunASR) + `omyskills_vision_model`. Frame analysis is capped at **18 images** per session via `selectFramesForAnalysis()` (priority: intent > action > event > visual > manual).
+
+### Structured Action Events
+
+During recording, external integrations can append structured events via `IPC.APPEND_RECORDING_EVENT`:
+- **action** — includes `actionType`, `target`, optional `params`/`result`; default auto-screenshot `action_<ms>.jpg` (`triggerType: 'action'`)
+- **observation** — contextual notes without screenshot
+
+Events write to `events.jsonl` in parallel with video. `alignStreams()` uses dual-anchor (keyframe first, then action/observation). Action summaries flow into story signals and Skill generation prompts.
+
+### Skill Output
+
+After story generation, pipeline Step 9 writes:
+- `analysis/skill.md` — human-readable procedure (TimelinePage **Skill** tab)
+- `analysis/skill.json` — machine spec with `executionRoute` (api/dom/accessibility/computer-use/manual) and `verify` assertions
+
+IPC: `GET_SKILL`, `OPEN_SKILL_JSON`. Screenshot refs in skill.json are limited to the same ≤18 frame budget as analysis.
 
 ### FunASR Debug Artifacts
 
