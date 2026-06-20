@@ -9,7 +9,7 @@ import { selectKeyframes, writeKeyframesManifest } from '../processing/keyframe-
 import { alignStreams } from '../processing/data-aligner'
 import { transcribeAudio, saveTranscript } from './whisper-client'
 import { extractIntents } from './intent-extractor'
-import { describeFrame, generateTimeline, saveTimeline, generateStory, saveStory } from './llm-client'
+import { describeFrame, generateTimeline, saveTimeline, generateStory, saveStory, generateSkill, saveSkill, saveSkillSpec, buildLocalSkill } from './llm-client'
 import { selectFramesForAnalysis } from './frame-budget'
 import { resolveLlmSettings } from './llm-config-resolver'
 import { transcribeWithFunAsr } from './funasr-client'
@@ -24,9 +24,11 @@ import {
   getSessionTimelinePath,
   getSessionAnalysisDir,
   getSessionFunAsrDir,
-  getSessionStoryPath
+  getSessionStoryPath,
+  getSessionSkillPath,
+  getSessionSkillJsonPath
 } from '../storage/file-store'
-import type { RecordingEvent, AnalysisProgress, Transcript, AudioIntent } from '@shared/types'
+import type { RecordingEvent, AnalysisProgress, Transcript, AudioIntent, SkillSpec } from '@shared/types'
 import type { Keyframe } from '@shared/types'
 
 export interface AnalysisConfig {
@@ -288,6 +290,39 @@ export async function runAnalysis(opts: {
     storyMarkdown = buildLocalStory({ sessionTitle, durationMs, storyMoments })
   }
   await saveStory(getSessionStoryPath(sessionId), storyMarkdown)
+
+  // ── Step 9: Generate skill.md + skill.json ───────────────────────────────
+  emit('generating-timeline', 'Generating executable Skill spec...')
+  const availableScreenshots = framesForAnalysis.map((kf) => kf.filename)
+  let skillResult: { skillMd: string; skillSpec: SkillSpec }
+  if (llmSettings.hasTextLlm && storySignalLines.length > 0 && llmSettings.textConfig) {
+    try {
+      skillResult = await generateSkill({
+        sessionTitle,
+        durationMs,
+        storyMarkdown,
+        storySignalLines,
+        availableScreenshots,
+        config: llmSettings.textConfig
+      })
+    } catch {
+      skillResult = buildLocalSkill({
+        sessionTitle,
+        durationMs,
+        storySignalLines,
+        availableScreenshots
+      })
+    }
+  } else {
+    skillResult = buildLocalSkill({
+      sessionTitle,
+      durationMs,
+      storySignalLines,
+      availableScreenshots
+    })
+  }
+  await saveSkill(getSessionSkillPath(sessionId), skillResult.skillMd)
+  await saveSkillSpec(getSessionSkillJsonPath(sessionId), skillResult.skillSpec)
 
   if (existsSync(videoPath) && existsSync(audioPath)) {
     emit('generating-timeline', 'Combining video and audio for playback...')
