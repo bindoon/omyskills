@@ -28,6 +28,8 @@ export const IPC = {
   SAVE_TIMELINE: 'timeline:save',
   GET_STORY: 'story:get',
   SAVE_STORY: 'story:save',
+  GET_SKILL: 'skill:get',
+  OPEN_SKILL_JSON: 'skill:open-json',
   GET_KEYFRAMES: 'timeline:get-keyframes',
   GET_SESSION_ASSET: 'timeline:get-session-asset',
 

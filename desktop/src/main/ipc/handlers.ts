@@ -26,6 +26,8 @@ import {
   getSessionAudioPath,
   getSessionTimelinePath,
   getSessionStoryPath,
+  getSessionSkillPath,
+  getSessionSkillJsonPath,
   getSessionKeyframesManifestPath,
   getSessionEventLogPath,
   getSessionKeyframesDir,
@@ -303,6 +305,19 @@ export function registerIpcHandlers(ipcMain: IpcMain): void {
   ipcMain.handle(IPC.SAVE_STORY, async (_event, { sessionId, content }: { sessionId: string; content: string }) => {
     const path = getSessionStoryPath(sessionId)
     await writeFile(path, content)
+  })
+
+  ipcMain.handle(IPC.GET_SKILL, async (_event, sessionId: string) => {
+    const path = getSessionSkillPath(sessionId)
+    if (!existsSync(path)) return null
+    return readFile(path, 'utf-8')
+  })
+
+  ipcMain.handle(IPC.OPEN_SKILL_JSON, async (_event, sessionId: string) => {
+    const path = getSessionSkillJsonPath(sessionId)
+    if (!existsSync(path)) return false
+    await shell.openPath(path)
+    return true
   })
 
   ipcMain.handle(IPC.GET_KEYFRAMES, async (_event, sessionId: string) => {

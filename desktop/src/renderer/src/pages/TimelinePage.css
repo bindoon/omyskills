@@ -21,6 +21,32 @@
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-wrap: wrap;
+}
+
+.document-tabs {
+  display: flex;
+  gap: 4px;
+}
+
+.document-tab {
+  background: transparent;
+  border: 1px solid #e5e5ea;
+  border-radius: 8px;
+  color: #6e6e73;
+  cursor: pointer;
+  font-size: 13px;
+  padding: 4px 12px;
+}
+
+.document-tab.active {
+  background: #0a84ff;
+  border-color: #0a84ff;
+  color: #fff;
+}
+
+.document-tab:hover:not(.active) {
+  background: #f2f2f7;
 }
 
 .document-badge {

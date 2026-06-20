@@ -12,12 +12,20 @@ interface SessionAsset {
 }
 
 type PlaybackKind = 'video' | 'audio' | null
-type DocumentKind = 'story' | 'timeline'
+type DocumentKind = 'story' | 'skill' | 'timeline'
+
+const DOCUMENT_LABELS: Record<DocumentKind, string> = {
+  story: '主文档 · story.md',
+  skill: '可执行 Skill · skill.md',
+  timeline: '兼容回退 · timeline.md'
+}
 
 export default function TimelinePage(): JSX.Element {
   const { sessionId } = useParams<{ sessionId: string }>()
   const navigate = useNavigate()
-  const [markdown, setMarkdown] = useState<string | null>(null)
+  const [storyMarkdown, setStoryMarkdown] = useState<string | null>(null)
+  const [timelineMarkdown, setTimelineMarkdown] = useState<string | null>(null)
+  const [skillMarkdown, setSkillMarkdown] = useState<string | null>(null)
   const [documentKind, setDocumentKind] = useState<DocumentKind>('story')
   const [editMode, setEditMode] = useState(false)
   const [editContent, setEditContent] = useState('')
@@ -36,13 +44,15 @@ export default function TimelinePage(): JSX.Element {
     Promise.all([
       window.api.invoke(IPC.GET_STORY, sessionId) as Promise<string | null>,
       window.api.invoke(IPC.GET_TIMELINE, sessionId) as Promise<string | null>,
+      window.api.invoke(IPC.GET_SKILL, sessionId) as Promise<string | null>,
       window.api.invoke(IPC.GET_KEYFRAMES, sessionId) as Promise<Keyframe[]>,
       window.api.invoke(IPC.GET_SESSION, sessionId) as Promise<RecordingSession | null>
-    ]).then(([storyMd, timelineMd, kfs, sessionRecord]) => {
-      const nextMarkdown = storyMd ?? timelineMd
-      setMarkdown(nextMarkdown)
-      setEditContent(nextMarkdown ?? '')
-      setDocumentKind(storyMd ? 'story' : 'timeline')
+    ]).then(([storyMd, timelineMd, skillMd, kfs, sessionRecord]) => {
+      setStoryMarkdown(storyMd)
+      setTimelineMarkdown(timelineMd)
+      setSkillMarkdown(skillMd)
+      setEditContent(storyMd ?? timelineMd ?? '')
+      setDocumentKind(storyMd ? 'story' : skillMd ? 'skill' : 'timeline')
       setKeyframes(kfs ?? [])
       setSession(sessionRecord)
       setLoading(false)
@@ -126,10 +136,20 @@ export default function TimelinePage(): JSX.Element {
     if (!sessionId) return
     setSaving(true)
     await window.api.invoke(IPC.SAVE_STORY, { sessionId, content: editContent })
-    setMarkdown(editContent)
+    setStoryMarkdown(editContent)
     setDocumentKind('story')
     setEditMode(false)
     setSaving(false)
+  }
+
+  async function handleOpenSkillJson(): Promise<void> {
+    if (!sessionId) return
+    await window.api.invoke(IPC.OPEN_SKILL_JSON, sessionId)
+  }
+
+  function switchDocument(kind: DocumentKind): void {
+    setDocumentKind(kind)
+    setEditMode(false)
   }
 
   const markdownComponents: Components = {
@@ -142,6 +162,16 @@ export default function TimelinePage(): JSX.Element {
       return <img className="story-embedded-image" src={resolvedSrc} alt={alt ?? ''} />
     }
   }
+
+  const displayMarkdown = documentKind === 'skill'
+    ? skillMarkdown
+    : documentKind === 'timeline'
+      ? timelineMarkdown
+      : storyMarkdown ?? timelineMarkdown
+
+  const emptyMessage = documentKind === 'skill'
+    ? '本次录制还没有生成 Skill 文档。完成分析后将在 analysis/skill.md 中生成。'
+    : '本次录制还没有生成流程文档，但原始文件和本地分析结果已经保存。'
 
   if (loading) {
     return (
@@ -156,17 +186,49 @@ export default function TimelinePage(): JSX.Element {
       <div className="timeline-toolbar">
         <div className="document-meta">
           <button className="btn-back" onClick={() => navigate(-1)}>← 返回</button>
-          <span className="document-badge">
-            {documentKind === 'story' ? '主文档 · story.md' : '兼容回退 · timeline.md'}
-          </span>
+          <div className="document-tabs">
+            {storyMarkdown && (
+              <button
+                type="button"
+                className={`document-tab${documentKind === 'story' ? ' active' : ''}`}
+                onClick={() => switchDocument('story')}
+              >
+                流程故事
+              </button>
+            )}
+            {skillMarkdown && (
+              <button
+                type="button"
+                className={`document-tab${documentKind === 'skill' ? ' active' : ''}`}
+                onClick={() => switchDocument('skill')}
+              >
+                Skill
+              </button>
+            )}
+            {timelineMarkdown && (
+              <button
+                type="button"
+                className={`document-tab${documentKind === 'timeline' ? ' active' : ''}`}
+                onClick={() => switchDocument('timeline')}
+              >
+                时间线
+              </button>
+            )}
+          </div>
+          <span className="document-badge">{DOCUMENT_LABELS[documentKind]}</span>
         </div>
         <div className="toolbar-actions">
+          {documentKind === 'skill' && skillMarkdown && (
+            <button className="btn-secondary" onClick={handleOpenSkillJson}>
+              打开 skill.json
+            </button>
+          )}
           {session?.directoryPath && (
             <button className="btn-secondary" onClick={() => window.api.invoke(IPC.OPEN_DIRECTORY, session.directoryPath)}>
               打开文件夹
             </button>
           )}
-          {editMode ? (
+          {documentKind === 'story' && (editMode ? (
             <>
               <button className="btn-secondary" onClick={() => setEditMode(false)}>取消</button>
               <button className="btn-primary" onClick={handleSave} disabled={saving}>
@@ -174,10 +236,10 @@ export default function TimelinePage(): JSX.Element {
               </button>
             </>
           ) : (
-            <button className="btn-secondary" onClick={() => { setEditContent(markdown ?? ''); setEditMode(true) }}>
+            <button className="btn-secondary" onClick={() => { setEditContent(storyMarkdown ?? ''); setEditMode(true) }}>
               编辑流程文档
             </button>
-          )}
+          ))}
         </div>
       </div>
 
@@ -231,7 +293,7 @@ export default function TimelinePage(): JSX.Element {
       ) : (
         <div className="timeline-content timeline-markdown">
           <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-            {markdown ?? '本次录制还没有生成流程文档，但原始文件和本地分析结果已经保存。'}
+            {displayMarkdown ?? emptyMessage}
           </ReactMarkdown>
         </div>
       )}
