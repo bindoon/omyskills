@@ -1,0 +1,55 @@
+:root {
+  /* Surfaces */
+  --surface-base: #f3efe8;
+  --surface-raised: #faf8f4;
+  --surface-card: #ffffff;
+  --surface-sidebar: #141311;
+  --surface-sidebar-hover: #1f1d1a;
+  --surface-sidebar-active: #2a2620;
+  --surface-inset: #ebe6dd;
+
+  /* Ink */
+  --ink-primary: #1a1814;
+  --ink-secondary: #5c564d;
+  --ink-muted: #8a8278;
+  --ink-inverse: #f7f4ef;
+
+  /* Accent — warm amber/copper */
+  --accent: #b87333;
+  --accent-hover: #9a5f28;
+  --accent-soft: rgba(184, 115, 51, 0.12);
+  --accent-glow: rgba(184, 115, 51, 0.28);
+
+  /* Semantic */
+  --danger: #c0392b;
+  --danger-hover: #a93226;
+  --danger-soft: rgba(192, 57, 43, 0.1);
+  --success: #2d6a4f;
+  --success-soft: rgba(45, 106, 79, 0.12);
+  --warning: #b45309;
+  --warning-soft: rgba(180, 83, 9, 0.12);
+  --info: #2563eb;
+
+  /* Borders & shadows */
+  --border: rgba(26, 24, 20, 0.1);
+  --border-strong: rgba(26, 24, 20, 0.16);
+  --shadow-sm: 0 1px 2px rgba(26, 24, 20, 0.06);
+  --shadow-md: 0 8px 24px rgba(26, 24, 20, 0.08);
+  --shadow-lg: 0 20px 48px rgba(26, 24, 20, 0.12);
+
+  /* Typography */
+  --font-display: 'Noto Serif SC', 'Songti SC', 'STSong', serif;
+  --font-body: 'DM Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'SF Mono', 'Menlo', 'Consolas', monospace;
+
+  /* Radius */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --radius-full: 999px;
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-fast: 140ms;
+  --duration-normal: 260ms;
+}

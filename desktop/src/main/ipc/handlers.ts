@@ -7,6 +7,7 @@ import type {
   StartRecordingPayload,
   StopRecordingResult,
   StartAnalysisPayload,
+  CreateSkillPayload,
   Keyframe,
   AppendRecordingEventPayload,
   AppendRecordingEventResult,
@@ -28,8 +29,8 @@ import {
   getSessionStoryPath,
   getSessionSkillPath,
   getSessionSkillJsonPath,
+  getSessionSkillGoalPath,
   getSessionKeyframesManifestPath,
-  getSessionEventLogPath,
   getSessionKeyframesDir,
   getSessionAnalysisDir,
   resolveSessionAssetPath
@@ -44,6 +45,9 @@ import {
   deleteSession
 } from '../storage/database'
 import { runAnalysis } from '../analysis/pipeline'
+import { runSkillCreation, readSkillGoal } from '../analysis/skill-creation'
+import { parseStorySummary } from '../analysis/story-summary'
+import { loadDevCredentials } from '../config/dev-credentials'
 
 // Active recording state
 interface ActiveRecording {
@@ -76,9 +80,16 @@ export function registerIpcHandlers(ipcMain: IpcMain): void {
 
   // ── Recording: start ──────────────────────────────────────────────────────
   ipcMain.handle(IPC.START_RECORDING, async (event, payload: StartRecordingPayload) => {
-    const sessionId = generateSessionId(payload.title)
+    const skillGoal = payload.skillGoal?.trim()
+    if (!skillGoal) {
+      throw new Error('请先输入要创建的技能目标')
+    }
+
+    const sessionId = generateSessionId(skillGoal)
     await createSessionDirectories(sessionId)
     const sessionDir = getSessionDir(sessionId)
+    await mkdir(getSessionAnalysisDir(sessionId), { recursive: true })
+    await writeFile(getSessionSkillGoalPath(sessionId), skillGoal, 'utf-8')
 
     const baseTimestamp = Date.now()
     const eventCollector = new EventCollector(sessionId, baseTimestamp)
@@ -86,7 +97,7 @@ export function registerIpcHandlers(ipcMain: IpcMain): void {
 
     createSession({
       id: sessionId,
-      title: payload.title || '',
+      title: skillGoal,
       startTime: baseTimestamp,
       status: 'recording',
       directoryPath: sessionDir
@@ -221,20 +232,14 @@ export function registerIpcHandlers(ipcMain: IpcMain): void {
     const session = getSession(sessionId)
     if (!session) throw new Error(`Session ${sessionId} not found`)
 
-    // Auto-generate title if empty using first URL from event log (task 7.3)
-    let title = session.title
-    if (!title) {
-      title = await autoGenerateTitle(sessionId, session.startTime)
-      updateSessionTitle(sessionId, title)
-    }
+    const skillGoal = session.title || (await readSkillGoal(sessionId))
 
     const sender = event.sender
     updateSessionStatus(sessionId, 'processing')
 
-    // Run analysis asynchronously
     runAnalysis({
       sessionId,
-      sessionTitle: title,
+      skillGoal,
       durationMs: session.durationMs ?? 0,
       config: {
         llmApiKey,
@@ -300,6 +305,43 @@ export function registerIpcHandlers(ipcMain: IpcMain): void {
     const path = getSessionStoryPath(sessionId)
     if (!existsSync(path)) return null
     return readFile(path, 'utf-8')
+  })
+
+  ipcMain.handle(IPC.GET_STORY_SUMMARY, async (_event, sessionId: string) => {
+    const path = getSessionStoryPath(sessionId)
+    if (!existsSync(path)) return null
+    const markdown = await readFile(path, 'utf-8')
+    return parseStorySummary(markdown)
+  })
+
+  ipcMain.handle(IPC.CREATE_SKILL, async (event, payload: CreateSkillPayload) => {
+    const session = getSession(payload.sessionId)
+    if (!session) throw new Error(`Session ${payload.sessionId} not found`)
+
+    const skillGoal = session.title || (await readSkillGoal(payload.sessionId))
+    const sender = event.sender
+
+    const result = await runSkillCreation({
+      sessionId: payload.sessionId,
+      skillGoal,
+      durationMs: session.durationMs ?? 0,
+      config: payload,
+      onProgress: (message) => {
+        if (!sender.isDestroyed()) {
+          sender.send(IPC.ANALYSIS_PROGRESS, {
+            sessionId: payload.sessionId,
+            stage: 'generating-skill',
+            message
+          })
+        }
+      }
+    })
+
+    return { skillMd: result.skillMd }
+  })
+
+  ipcMain.handle(IPC.GET_DEV_CREDENTIALS, async () => {
+    return loadDevCredentials()
   })
 
   ipcMain.handle(IPC.SAVE_STORY, async (_event, { sessionId, content }: { sessionId: string; content: string }) => {
@@ -417,27 +459,6 @@ async function saveScreenshotKeyframe(
   }
 
   return filename
-}
-
-async function autoGenerateTitle(sessionId: string, startTime: number): Promise<string> {
-  const logPath = getSessionEventLogPath(sessionId)
-  try {
-    const lines = (await readFile(logPath, 'utf-8')).split('\n').filter(Boolean)
-    for (const line of lines) {
-      const event = JSON.parse(line)
-      if (event.type === 'url-change' && event.data?.url) {
-        const hostname = new URL(event.data.url).hostname
-        const date = new Date(startTime).toISOString().slice(0, 10)
-        return `${hostname} - ${date}`
-      }
-      if (event.type === 'window-change' && event.data?.appName) {
-        const date = new Date(startTime).toISOString().slice(0, 10)
-        return `${event.data.appName} - ${date}`
-      }
-    }
-  } catch { /* no event log */ }
-
-  return `Recording - ${new Date(startTime).toISOString().slice(0, 16).replace('T', ' ')}`
 }
 
 function getMimeTypeForAsset(relativePath: string): string {

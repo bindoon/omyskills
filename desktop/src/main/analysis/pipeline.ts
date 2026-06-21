@@ -1,5 +1,5 @@
 import { readdirSync } from 'fs'
-import { readFile } from 'fs/promises'
+import { readFile, writeFile } from 'fs/promises'
 import { existsSync } from 'fs'
 import { join } from 'path'
 import { extractFrames } from '../processing/frame-extractor'
@@ -9,7 +9,7 @@ import { selectKeyframes, writeKeyframesManifest } from '../processing/keyframe-
 import { alignStreams } from '../processing/data-aligner'
 import { transcribeAudio, saveTranscript } from './whisper-client'
 import { extractIntents } from './intent-extractor'
-import { describeFrame, generateTimeline, saveTimeline, generateStory, saveStory, generateSkill, saveSkill, saveSkillSpec, buildLocalSkill } from './llm-client'
+import { describeFrame, saveTimeline, generateStory, saveStory } from './llm-client'
 import { selectFramesForAnalysis } from './frame-budget'
 import { resolveLlmSettings } from './llm-config-resolver'
 import { transcribeWithFunAsr } from './funasr-client'
@@ -25,10 +25,9 @@ import {
   getSessionAnalysisDir,
   getSessionFunAsrDir,
   getSessionStoryPath,
-  getSessionSkillPath,
-  getSessionSkillJsonPath
+  getSessionSkillGoalPath
 } from '../storage/file-store'
-import type { RecordingEvent, AnalysisProgress, Transcript, AudioIntent, SkillSpec } from '@shared/types'
+import type { RecordingEvent, AnalysisProgress, Transcript, AudioIntent } from '@shared/types'
 import type { Keyframe } from '@shared/types'
 
 export interface AnalysisConfig {
@@ -75,12 +74,12 @@ interface StorySeed {
 
 export async function runAnalysis(opts: {
   sessionId: string
-  sessionTitle: string
+  skillGoal: string
   durationMs: number
   config: AnalysisConfig
   onProgress: ProgressCallback
 }): Promise<void> {
-  const { sessionId, sessionTitle, durationMs, config, onProgress } = opts
+  const { sessionId, skillGoal, durationMs, config, onProgress } = opts
 
   const emit = (stage: AnalysisProgress['stage'], message: string, extra?: Partial<AnalysisProgress>): void => {
     onProgress({ sessionId, stage, message, ...extra })
@@ -244,85 +243,47 @@ export async function runAnalysis(opts: {
     .map((entry) => `- ${formatLocalTimestamp(entry.timestampMs)} ${entry.text}`)
 
   // ── Step 6: Align streams ─────────────────────────────────────────────────
-  const aligned = alignStreams({
+  alignStreams({
     keyframes,
     transcriptSegments: transcript.segments,
     events
   })
 
-  // ── Step 7: Generate timeline (strong model) ─────────────────────────────
-  emit('generating-timeline', 'Generating timeline document...')
-  let timelineMarkdown: string
-  if (llmSettings.hasTextLlm && aligned.length > 0 && llmSettings.textConfig) {
-    try {
-      timelineMarkdown = await generateTimeline({
-        sessionTitle,
-        entries: aligned,
-        frameDescriptions,
-        keyframesDir,
-        config: llmSettings.textConfig
-      })
-    } catch {
-      timelineMarkdown = buildLocalTimeline({ sessionTitle, durationMs, keyframes, transcript, events })
-    }
-  } else {
-    timelineMarkdown = buildLocalTimeline({ sessionTitle, durationMs, keyframes, transcript, events })
-  }
+  // ── Step 7: Generate raw timeline (always local, no LLM) ─────────────────
+  emit('generating-timeline', '正在生成原始流程记录...')
+  await writeFile(getSessionSkillGoalPath(sessionId), skillGoal, 'utf-8')
 
+  const timelineMarkdown = buildRawTimeline({
+    skillGoal,
+    sessionId,
+    durationMs,
+    keyframes,
+    transcript,
+    events,
+    frameDescriptions,
+    storyMoments
+  })
   await saveTimeline(getSessionTimelinePath(sessionId), timelineMarkdown)
 
-  // ── Step 8: Generate story.md (Skill-generation narrative) ───────────────
-  emit('generating-timeline', 'Generating workflow story document...')
-  let storyMarkdown: string
+  // ── Step 8: Generate story.md (only when text LLM configured) ────────────
   if (llmSettings.hasTextLlm && storySignalLines.length > 0 && llmSettings.textConfig) {
+    emit('generating-story', '正在理解流程并生成 story.md...')
     try {
-      storyMarkdown = await generateStory({
-        sessionTitle,
+      const storyMarkdown = await generateStory({
+        skillGoal,
         durationMs,
         storySignalLines,
         rawTranscriptionLines,
         config: llmSettings.textConfig
       })
-    } catch {
-      storyMarkdown = buildLocalStory({ sessionTitle, durationMs, storyMoments })
+      await saveStory(getSessionStoryPath(sessionId), storyMarkdown)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Story generation failed'
+      emit('generating-story', `story.md 生成失败：${message}`)
     }
   } else {
-    storyMarkdown = buildLocalStory({ sessionTitle, durationMs, storyMoments })
+    emit('generating-story', '未配置文本模型，跳过 story.md 生成')
   }
-  await saveStory(getSessionStoryPath(sessionId), storyMarkdown)
-
-  // ── Step 9: Generate skill.md + skill.json ───────────────────────────────
-  emit('generating-timeline', 'Generating executable Skill spec...')
-  const availableScreenshots = framesForAnalysis.map((kf) => kf.filename)
-  let skillResult: { skillMd: string; skillSpec: SkillSpec }
-  if (llmSettings.hasTextLlm && storySignalLines.length > 0 && llmSettings.textConfig) {
-    try {
-      skillResult = await generateSkill({
-        sessionTitle,
-        durationMs,
-        storyMarkdown,
-        storySignalLines,
-        availableScreenshots,
-        config: llmSettings.textConfig
-      })
-    } catch {
-      skillResult = buildLocalSkill({
-        sessionTitle,
-        durationMs,
-        storySignalLines,
-        availableScreenshots
-      })
-    }
-  } else {
-    skillResult = buildLocalSkill({
-      sessionTitle,
-      durationMs,
-      storySignalLines,
-      availableScreenshots
-    })
-  }
-  await saveSkill(getSessionSkillPath(sessionId), skillResult.skillMd)
-  await saveSkillSpec(getSessionSkillJsonPath(sessionId), skillResult.skillSpec)
 
   if (existsSync(videoPath) && existsSync(audioPath)) {
     emit('generating-timeline', 'Combining video and audio for playback...')
@@ -445,76 +406,6 @@ async function transcribeWithWhisper(opts: {
 
   emit('transcribing-audio', 'No Whisper token or audio unavailable, skipping cloud transcription.')
   return { segments: [] }
-}
-
-function buildLocalStory(opts: {
-  sessionTitle: string
-  durationMs: number
-  storyMoments: StoryMoment[]
-}): string {
-  const { sessionTitle, durationMs, storyMoments } = opts
-  const generatedAt = new Date().toISOString().slice(0, 10)
-  const durationLabel = formatLocalDuration(durationMs)
-  const lines: string[] = []
-
-  lines.push(`# 操作流程：${sessionTitle || '未命名录制'}`)
-  lines.push('')
-  lines.push(`> 录制时长：${durationLabel} | 步骤数：${storyMoments.length} | 生成时间：${generatedAt}`)
-  lines.push('')
-  lines.push('## 流程目标')
-  lines.push('')
-  lines.push('（录制过程的整体业务目的——请在此处补充说明）')
-  lines.push('')
-  lines.push('---')
-  lines.push('')
-  lines.push('## 操作步骤')
-  lines.push('')
-
-  if (storyMoments.length === 0) {
-    lines.push('> 本次录制未提取到可用的时间线信号，无法生成步骤列表。原始素材已保存到本地目录。')
-    lines.push('')
-  } else {
-    storyMoments.forEach((moment, index) => {
-      const stepNum = index + 1
-      const ts = formatLocalTimestamp(moment.timestampMs)
-      const narration = buildStoryNarration(moment)
-      const eventText = moment.events.map(formatDetailedEventSummary).join('')
-      const relatedUrl = extractStoryUrl(moment.events)
-      const relatedApp = extractStoryApp(moment.events)
-
-      lines.push(`### 步骤 ${stepNum} — [${ts}] ${buildStoryStepTitle(moment, stepNum)}`)
-      lines.push('')
-      if (moment.keyframe) {
-        lines.push(`![步骤 ${stepNum} 截图](keyframes/${moment.keyframe.filename})`)
-        lines.push('')
-      }
-      lines.push(`**步骤说明：** ${buildStoryActionSummary(moment, stepNum)}`)
-      const contextSummary = buildStoryContextSummary({
-        relatedApp,
-        relatedUrl,
-        eventText,
-        narration
-      })
-      if (contextSummary) {
-        lines.push(`**操作环境：** ${contextSummary}`)
-      }
-      lines.push(`**当前应用：** ${relatedApp || '—'}`)
-      lines.push(`**当前页面：** ${relatedUrl || '—'}`)
-      lines.push('')
-      lines.push('---')
-      lines.push('')
-    })
-  }
-
-  lines.push('## 流程总结')
-  lines.push('')
-  lines.push(`- **总耗时：** ${durationLabel}`)
-  lines.push(`- **关键步骤数：** ${storyMoments.length}`)
-  lines.push('- **关键决策点：** （请补充）')
-  lines.push('- **可自动化的步骤：** （请标注步骤编号）')
-  lines.push('- **需人工判断的步骤：** （请标注步骤编号）')
-
-  return lines.join('\n')
 }
 
 async function loadRawTranscriptionEntries(sessionId: string): Promise<RawTranscriptionEntry[]> {
@@ -648,61 +539,6 @@ function formatStorySignalLine(opts: {
   return parts.join(' | ')
 }
 
-function buildStoryStepTitle(moment: StoryMoment, stepNum: number): string {
-  const actionEvent = moment.events.find((event) => event.type === 'action')
-  if (actionEvent?.type === 'action') {
-    const label = `${actionEvent.data.actionType} ${actionEvent.data.target}`.trim()
-    if (label) return truncateText(toStoryTitle(label), 32)
-  }
-
-  const url = extractStoryUrl(moment.events)
-  const app = extractStoryApp(moment.events)
-  const narration = buildStoryNarration(moment)
-
-  if (narration) return truncateText(toStoryTitle(narration), 32)
-  if (url) return `访问或操作页面 ${truncateText(url, 48)}`
-  if (app) return `在 ${truncateText(app, 32)} 中继续操作`
-  if (moment.keyframe) return `根据截图执行操作 ${stepNum}`
-  return `时间线步骤 ${stepNum}`
-}
-
-function buildStoryActionSummary(moment: StoryMoment, stepNum: number): string {
-  const actionEvent = moment.events.find((event) => event.type === 'action')
-  if (actionEvent?.type === 'action') {
-    const actionSummary = formatDetailedEventSummary(actionEvent)
-    const narration = buildStoryNarration(moment)
-    if (narration) {
-      return `${ensureSentence(narration)} 同时，${lowercaseLeading(actionSummary)}。`
-    }
-    return `${actionSummary}。`
-  }
-
-  const url = extractStoryUrl(moment.events)
-  const app = extractStoryApp(moment.events)
-  const eventText = moment.events.map(formatDetailedEventSummary).join('；')
-  const narration = buildStoryNarration(moment)
-
-  if (narration && eventText) {
-    return `${ensureSentence(narration)} 同时，${lowercaseLeading(eventText)}。`
-  }
-  if (narration) {
-    return ensureSentence(narration)
-  }
-  if (eventText) {
-    return `${eventText}。`
-  }
-  if (url) {
-    return `围绕页面 ${url} 继续执行该步骤。`
-  }
-  if (app) {
-    return `在应用 ${app} 中执行这一操作。`
-  }
-  if (moment.keyframe) {
-    return `参考截图继续执行第 ${stepNum} 步。`
-  }
-  return `根据录制轨迹整理出的时间线步骤。`
-}
-
 function buildStoryNarration(moment: StoryMoment): string {
   const texts = [
     ...moment.transcriptTexts,
@@ -715,20 +551,6 @@ function buildRawSupplementNarration(moment: StoryMoment): string {
   return mergeNarrationParts(
     moment.rawTranscriptTexts.filter((text) => !moment.transcriptTexts.includes(text))
   )
-}
-
-function buildStoryContextSummary(opts: {
-  relatedApp: string
-  relatedUrl: string
-  eventText: string
-  narration: string
-}): string {
-  const parts: string[] = []
-  if (opts.relatedApp) parts.push(`应用：${opts.relatedApp}`)
-  if (opts.relatedUrl) parts.push(`页面：${opts.relatedUrl}`)
-  if (opts.eventText) parts.push(`线索：${opts.eventText}`)
-  if (!opts.eventText && opts.narration) parts.push('线索主要来自用户口述与截图')
-  return parts.join('；')
 }
 
 function normalizeNarrationText(value: string): string {
@@ -785,21 +607,6 @@ function isInformativeNarrationPart(value: string): boolean {
 function isLowSignalNarrationPart(value: string): boolean {
   const compact = value.replace(/[\s，。；、,.!?"']/g, '')
   return /^(嗯|啊|额|呃|哦|喔|对|好|好的|然后|接着|这个|那个|就是|再|还|我还|然后我还|顺便|对对|然后呢|再然后)$/.test(compact)
-}
-
-function toStoryTitle(value: string): string {
-  return normalizeNarrationText(value)
-    .replace(/^(然后|接着|再|接下来|现在|我先|我就|这里|就是|这个时候)\s*/g, '')
-}
-
-function ensureSentence(value: string): string {
-  const normalized = normalizeNarrationText(value)
-  if (!normalized) return ''
-  return /[。！？]$/.test(normalized) ? normalized : `${normalized}。`
-}
-
-function lowercaseLeading(value: string): string {
-  return value.length > 0 ? `${value.charAt(0).toLowerCase()}${value.slice(1)}` : value
 }
 
 function formatDetailedEventSummary(event: RecordingEvent): string {
@@ -863,97 +670,96 @@ function toFiniteNumber(value: unknown): number | null {
   return null
 }
 
-function buildLocalTimeline(opts: {
-  sessionTitle: string
+function buildRawTimeline(opts: {
+  skillGoal: string
+  sessionId: string
   durationMs: number
   keyframes: Keyframe[]
   transcript: Transcript
   events: RecordingEvent[]
+  frameDescriptions: Map<string, string>
+  storyMoments: StoryMoment[]
 }): string {
-  const { sessionTitle, durationMs, keyframes, transcript, events } = opts
+  const { skillGoal, sessionId, durationMs, keyframes, transcript, events, frameDescriptions, storyMoments } = opts
+  const generatedAt = new Date().toISOString()
   const lines: string[] = []
 
-  lines.push(`# 流程时间线：${sessionTitle || '未命名录制'}`)
+  lines.push('# 原始流程记录')
   lines.push('')
-  lines.push('## 本地分析概览')
-  lines.push(`- 录制时长：${formatLocalDuration(durationMs)}`)
-  lines.push(`- 关键帧数量：${keyframes.length}`)
-  lines.push(`- 事件数量：${events.length}`)
-  lines.push(`- 转写片段：${transcript.segments.length}`)
-  lines.push('- 说明：当前文档由本地数据自动生成，未使用云端大模型总结。')
+  lines.push(`> 会话 ID：${sessionId} | 录制时长：${formatLocalDuration(durationMs)} | 生成时间：${generatedAt}`)
   lines.push('')
 
-  lines.push('## 时间线')
-  if (keyframes.length === 0 && events.length === 0 && transcript.segments.length === 0) {
-    lines.push('- 没有提取到关键帧、事件或转写内容，但原始录屏文件已保存。')
-  } else {
-    keyframes.slice(0, 30).forEach((keyframe, index) => {
-      lines.push(`### ${formatLocalTimestamp(keyframe.timestamp)} — 步骤 ${index + 1}`)
-      lines.push(`- 截图：${keyframe.filename}`)
-      lines.push(`- 触发原因：${keyframe.triggerType}`)
+  lines.push('## 技能目标')
+  lines.push('')
+  lines.push(skillGoal || '（未填写）')
+  lines.push('')
 
-      const relatedEvents = events.filter((event) => Math.abs(event.timestamp - keyframe.timestamp) <= 3000)
-      const relatedTranscript = transcript.segments.filter(
-        (segment) => segment.startTime <= keyframe.timestamp + 3000 && segment.endTime >= keyframe.timestamp - 3000
-      )
+  lines.push('## 录制概览')
+  lines.push(`- 关键帧：${keyframes.length} 张`)
+  lines.push(`- 结构化事件：${events.length} 条`)
+  lines.push(`- 转写片段：${transcript.segments.length} 段`)
+  lines.push(`- 时间线节点：${storyMoments.length} 个`)
+  lines.push('- 说明：本文档为本地原始记录，包含完整引用与操作轨迹，供后续 AI 生成 story.md 与 Skill。')
+  lines.push('')
 
-      if (relatedEvents.length > 0) {
-        lines.push(`- 上下文事件：${relatedEvents.slice(0, 3).map(formatEventSummary).join('；')}`)
-      }
-
-      if (relatedTranscript.length > 0) {
-        lines.push(`- 语音：${relatedTranscript.slice(0, 2).map((segment) => segment.text).join(' ')}`)
-      }
-
+  if (keyframes.length > 0) {
+    lines.push('## 关键帧索引')
+    keyframes.forEach((kf, index) => {
+      const desc = frameDescriptions.get(kf.filename)
+      lines.push(`### ${formatLocalTimestamp(kf.timestamp)} — 帧 ${index + 1}`)
+      lines.push(`- 文件：\`analysis/keyframes/${kf.filename}\``)
+      lines.push(`- 触发：${kf.triggerType}`)
+      if (desc) lines.push(`- AI 描述：${desc}`)
       lines.push('')
     })
-
-    if (events.length > 0) {
-      lines.push('## 事件日志摘录')
-      events.slice(0, 20).forEach((event) => {
-        lines.push(`- ${formatLocalTimestamp(event.timestamp)} ${formatEventSummary(event)}`)
-      })
-      lines.push('')
-    }
-
-    if (transcript.segments.length > 0) {
-      lines.push('## 转写摘录')
-      transcript.segments.slice(0, 20).forEach((segment) => {
-        lines.push(`- ${formatLocalTimestamp(segment.startTime)} ${segment.text}`)
-      })
-      lines.push('')
-    }
   }
 
-  lines.push('## 原始素材')
-  lines.push('- 回放文件：combined.webm（如果已生成）')
-  lines.push('- 录屏视频：recording.webm')
-  lines.push('- 麦克风音频：audio.webm（如果录制到了音频）')
-  lines.push('- 事件日志：events.jsonl')
-  lines.push('- 转写结果：analysis/transcript.json')
-  lines.push('- FunASR 调试总览：analysis/funasr/trace.json')
-  lines.push('- FunASR 轮询历史：analysis/funasr/poll-history.json')
-  lines.push('- FunASR 原始结果：analysis/funasr/raw-result.json')
-  lines.push('- FunASR 时间转写：analysis/funasr/transcript.json')
-  lines.push('- 时间线：analysis/timeline.md')
+  if (events.length > 0) {
+    lines.push('## 完整事件日志')
+    events.forEach((event) => {
+      lines.push(`- ${formatLocalTimestamp(event.timestamp)} ${formatDetailedEventSummary(event)}`)
+    })
+    lines.push('')
+  }
+
+  if (transcript.segments.length > 0) {
+    lines.push('## 完整转写')
+    transcript.segments.forEach((segment) => {
+      lines.push(`- ${formatLocalTimestamp(segment.startTime)} ${segment.text}`)
+    })
+    lines.push('')
+  }
+
+  if (storyMoments.length > 0) {
+    lines.push('## 时间线（按节点合并）')
+    storyMoments.forEach((moment, index) => {
+      lines.push(`### 节点 ${index + 1} — ${formatLocalTimestamp(moment.timestampMs)}`)
+      if (moment.keyframe) {
+        lines.push(`- 截图：\`analysis/keyframes/${moment.keyframe.filename}\``)
+      }
+      const narration = buildStoryNarration(moment)
+      if (narration) lines.push(`- 语音：${narration}`)
+      if (moment.events.length > 0) {
+        lines.push(`- 事件：${moment.events.map(formatDetailedEventSummary).join('；')}`)
+      }
+      lines.push('')
+    })
+  }
+
+  lines.push('## 素材与文件引用')
+  lines.push('- `recording.webm` — 录屏视频')
+  lines.push('- `audio.webm` — 麦克风音频')
+  lines.push('- `combined.webm` — 合成回放（如已生成）')
+  lines.push('- `events.jsonl` — 结构化事件日志')
+  lines.push('- `analysis/transcript.json` — 转写结果')
+  lines.push('- `analysis/keyframes.json` — 关键帧清单')
+  lines.push('- `analysis/keyframes/*.jpg` — 关键帧截图')
+  lines.push('- `analysis/timeline.md` — 本文档')
+  lines.push('- `analysis/story.md` — 流程理解（需 AI 配置）')
+  lines.push('- `analysis/skill.md` — 可执行 Skill（用户触发创作）')
+  lines.push('- `analysis/funasr/` — FunASR 调试产物（如适用）')
 
   return lines.join('\n')
-}
-
-function formatEventSummary(event: RecordingEvent): string {
-  if (event.type === 'url-change') {
-    return `页面切换到 ${(event.data.title || event.data.url).slice(0, 80)}`
-  }
-  if (event.type === 'window-change') {
-    return `切换到应用 ${(event.data.appName || event.data.windowTitle).slice(0, 80)}`
-  }
-  if (event.type === 'action') {
-    return `操作 ${event.data.actionType} → ${event.data.target.slice(0, 80)}`
-  }
-  if (event.type === 'observation') {
-    return `观察 ${event.data.content.slice(0, 80)}`
-  }
-  return `文件事件 ${event.data.filename}`
 }
 
 function formatLocalTimestamp(ms: number): string {

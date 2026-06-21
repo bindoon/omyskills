@@ -51,6 +51,14 @@ function resolveTextConfig(config: AnalysisLlmInput): LlmConfig | null {
     })
   }
 
+  if (config.funasrApiKey && config.textModel) {
+    return createOpenAiCompatibleLlmConfig({
+      apiKey: config.funasrApiKey,
+      baseUrl: config.visionBaseUrl ?? DEFAULT_VISION_BASE_URL,
+      textModel: config.textModel
+    })
+  }
+
   if (config.llmApiKey) {
     return createAnthropicLlmConfig({
       apiKey: config.llmApiKey,
@@ -87,6 +95,15 @@ function resolveIntentConfig(config: AnalysisLlmInput): IntentExtractionConfig {
       intentLlmBaseUrl: config.deepseekBaseUrl ?? DEFAULT_DEEPSEEK_BASE_URL,
       intentLlmProvider: 'openai-compatible',
       intentLlmModel: config.textModel ?? DEFAULT_TEXT_MODEL
+    }
+  }
+
+  if (config.funasrApiKey && config.textModel) {
+    return {
+      intentLlmApiKey: config.funasrApiKey,
+      intentLlmBaseUrl: config.visionBaseUrl ?? DEFAULT_VISION_BASE_URL,
+      intentLlmProvider: 'openai-compatible',
+      intentLlmModel: config.textModel
     }
   }
 

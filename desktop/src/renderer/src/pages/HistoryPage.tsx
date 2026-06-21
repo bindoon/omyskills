@@ -12,14 +12,6 @@ const STATUS_LABELS: Record<string, string> = {
   error: '错误'
 }
 
-const STATUS_COLORS: Record<string, string> = {
-  complete: '#34c759',
-  processing: '#ff9f0a',
-  error: '#ff3b30',
-  recording: '#0a84ff',
-  idle: '#8e8e93'
-}
-
 export default function HistoryPage(): JSX.Element {
   const navigate = useNavigate()
   const [sessions, setSessions] = useState<RecordingSession[]>([])
@@ -42,9 +34,21 @@ export default function HistoryPage(): JSX.Element {
 
   return (
     <div className="history-page">
-      <h2>录制历史</h2>
+      <div className="history-header">
+        <div>
+          <h2 className="page-title">录制历史</h2>
+          <p className="page-subtitle">查看过往录制、打开流程文档或管理本地会话文件。</p>
+        </div>
+        {sessions.length > 0 && (
+          <span className="history-count">{sessions.length} 条记录</span>
+        )}
+      </div>
+
       {sessions.length === 0 ? (
-        <p className="empty">暂无录制记录。点击"录制"开始第一次录制。</p>
+        <div className="empty-state">
+          <div className="empty-icon">◎</div>
+          <p>暂无录制记录。前往「录制」开始第一次工作流捕获。</p>
+        </div>
       ) : (
         <div className="session-list">
           {sessions.map((session) => (
@@ -56,7 +60,7 @@ export default function HistoryPage(): JSX.Element {
                   {session.durationMs && ` · ${formatDuration(session.durationMs)}`}
                 </span>
               </div>
-              <div className="session-status" style={{ color: STATUS_COLORS[session.status] }}>
+              <div className={`session-status ${session.status}`}>
                 {STATUS_LABELS[session.status]}
               </div>
               <div className="session-actions">
@@ -65,7 +69,7 @@ export default function HistoryPage(): JSX.Element {
                     className="btn-link"
                     onClick={() => navigate(`/timeline/${session.id}`)}
                   >
-                    查看时间线
+                    查看文档
                   </button>
                 )}
                 <button className="btn-link secondary" onClick={() => handleOpenDir(session)}>

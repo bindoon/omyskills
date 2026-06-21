@@ -27,11 +27,16 @@ export const IPC = {
   GET_TIMELINE: 'timeline:get',
   SAVE_TIMELINE: 'timeline:save',
   GET_STORY: 'story:get',
+  GET_STORY_SUMMARY: 'story:get-summary',
   SAVE_STORY: 'story:save',
   GET_SKILL: 'skill:get',
+  CREATE_SKILL: 'skill:create',
   OPEN_SKILL_JSON: 'skill:open-json',
   GET_KEYFRAMES: 'timeline:get-keyframes',
   GET_SESSION_ASSET: 'timeline:get-session-asset',
+
+  // Dev
+  GET_DEV_CREDENTIALS: 'dev:get-credentials',
 
   // Shell
   OPEN_DIRECTORY: 'shell:open-directory',

@@ -60,6 +60,14 @@ export function getSessionStoryPath(sessionId: string): string {
   return join(getSessionDir(sessionId), 'analysis', 'story.md')
 }
 
+export function getSessionSkillGoalPath(sessionId: string): string {
+  return join(getSessionDir(sessionId), 'analysis', 'skill-goal.txt')
+}
+
+export function getSessionSkillPackageDir(sessionId: string): string {
+  return join(getSessionDir(sessionId), 'analysis', 'skills')
+}
+
 export function getSessionSkillPath(sessionId: string): string {
   return join(getSessionDir(sessionId), 'analysis', 'skill.md')
 }

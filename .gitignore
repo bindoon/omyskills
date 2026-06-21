@@ -2,3 +2,5 @@
 .github/skills/
 .DS_Store
 openspec/
+.cursor/
+desktop/dev-credentials.local.json

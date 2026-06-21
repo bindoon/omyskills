@@ -12,6 +12,15 @@ interface ScreenSource {
   isScreen: boolean
 }
 
+interface DevCredentials {
+  dashscopeApiKey?: string
+  dashscopeBaseUrl?: string
+  deepseekApiKey?: string
+  deepseekBaseUrl?: string
+  textModel?: string
+  visionModel?: string
+}
+
 type PageState = 'idle' | 'source-select' | 'recording' | 'processing'
 
 const LS_LLM_KEY = 'omyskills_llm_api_key'
@@ -30,7 +39,7 @@ const LS_VISION_MODEL = 'omyskills_vision_model'
 const LS_VISION_BASE_URL = 'omyskills_vision_base_url'
 const DEFAULT_DEEPSEEK_BASE_URL = 'https://api.deepseek.com'
 const DEFAULT_VISION_BASE_URL = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
-const DEFAULT_TEXT_MODEL = 'deepseek-v4-flash'
+const DEFAULT_TEXT_MODEL = 'qwen3.6-flash'
 const DEFAULT_VISION_MODEL = 'qwen3-vl-flash'
 
 export default function RecordingPage(): JSX.Element {
@@ -38,7 +47,7 @@ export default function RecordingPage(): JSX.Element {
   const { phase, elapsedMs, startRecording, stopRecording, error } = useRecorder()
   const [pageState, setPageState] = useState<PageState>('idle')
   const [sources, setSources] = useState<ScreenSource[]>([])
-  const [title, setTitle] = useState('')
+  const [skillGoal, setSkillGoal] = useState('')
   const [audioOnly, setAudioOnly] = useState(true)
   const [screenshotFlash, setScreenshotFlash] = useState(false)
   const [analysisProgress, setAnalysisProgress] = useState<AnalysisProgress | null>(null)
@@ -51,17 +60,24 @@ export default function RecordingPage(): JSX.Element {
   const [ossSecretKey, setOssSecretKey] = useState(() => localStorage.getItem(LS_OSS_SECRET_KEY) ?? '')
   const [ossBucket, setOssBucket] = useState(() => localStorage.getItem(LS_OSS_BUCKET) ?? '')
   const [ossRegion, setOssRegion] = useState(() => localStorage.getItem(LS_OSS_REGION) ?? '')
-  const [intentLlmApiKey, setIntentLlmApiKey] = useState(() => localStorage.getItem(LS_INTENT_LLM_API_KEY) ?? '')
-  const [intentLlmBaseUrl, setIntentLlmBaseUrl] = useState(() => localStorage.getItem(LS_INTENT_LLM_BASE_URL) ?? '')
+  const [intentLlmApiKey] = useState(() => localStorage.getItem(LS_INTENT_LLM_API_KEY) ?? '')
+  const [intentLlmBaseUrl] = useState(() => localStorage.getItem(LS_INTENT_LLM_BASE_URL) ?? '')
   const [deepseekApiKey, setDeepseekApiKey] = useState(() => localStorage.getItem(LS_DEEPSEEK_API_KEY) ?? '')
   const [deepseekBaseUrl, setDeepseekBaseUrl] = useState(
     () => localStorage.getItem(LS_DEEPSEEK_BASE_URL) ?? DEFAULT_DEEPSEEK_BASE_URL
   )
-  const [textModel, setTextModel] = useState(() => localStorage.getItem(LS_TEXT_MODEL) ?? '')
-  const [visionModel, setVisionModel] = useState(() => localStorage.getItem(LS_VISION_MODEL) ?? '')
+  const [textModel, setTextModel] = useState(
+    () => localStorage.getItem(LS_TEXT_MODEL) ?? DEFAULT_TEXT_MODEL
+  )
+  const [visionModel, setVisionModel] = useState(
+    () => localStorage.getItem(LS_VISION_MODEL) ?? DEFAULT_VISION_MODEL
+  )
   const [visionBaseUrl, setVisionBaseUrl] = useState(
     () => localStorage.getItem(LS_VISION_BASE_URL) ?? DEFAULT_VISION_BASE_URL
   )
+
+  const hasTextLlm = Boolean(llmApiKey || deepseekApiKey || (dashscopeKey && textModel))
+  const canStart = skillGoal.trim().length > 0
 
   function saveLlmKey(v: string): void { setLlmApiKey(v); localStorage.setItem(LS_LLM_KEY, v) }
   function saveWhisperKey(v: string): void { setWhisperApiKey(v); localStorage.setItem(LS_WHISPER_KEY, v) }
@@ -70,15 +86,37 @@ export default function RecordingPage(): JSX.Element {
   function saveOssSecretKey(v: string): void { setOssSecretKey(v); localStorage.setItem(LS_OSS_SECRET_KEY, v) }
   function saveOssBucket(v: string): void { setOssBucket(v); localStorage.setItem(LS_OSS_BUCKET, v) }
   function saveOssRegion(v: string): void { setOssRegion(v); localStorage.setItem(LS_OSS_REGION, v) }
-  function saveIntentLlmApiKey(v: string): void { setIntentLlmApiKey(v); localStorage.setItem(LS_INTENT_LLM_API_KEY, v) }
-  function saveIntentLlmBaseUrl(v: string): void { setIntentLlmBaseUrl(v); localStorage.setItem(LS_INTENT_LLM_BASE_URL, v) }
   function saveDeepseekApiKey(v: string): void { setDeepseekApiKey(v); localStorage.setItem(LS_DEEPSEEK_API_KEY, v) }
   function saveDeepseekBaseUrl(v: string): void { setDeepseekBaseUrl(v); localStorage.setItem(LS_DEEPSEEK_BASE_URL, v) }
   function saveTextModel(v: string): void { setTextModel(v); localStorage.setItem(LS_TEXT_MODEL, v) }
   function saveVisionModel(v: string): void { setVisionModel(v); localStorage.setItem(LS_VISION_MODEL, v) }
   function saveVisionBaseUrl(v: string): void { setVisionBaseUrl(v); localStorage.setItem(LS_VISION_BASE_URL, v) }
 
-  // Listen for analysis progress from main process
+  useEffect(() => {
+    void window.api.invoke(IPC.GET_DEV_CREDENTIALS).then((raw) => {
+      const creds = raw as DevCredentials | null
+      if (!creds) return
+      if (creds.dashscopeApiKey && !localStorage.getItem(LS_DASHSCOPE_KEY)) {
+        saveDashscopeKey(creds.dashscopeApiKey)
+      }
+      if (creds.dashscopeBaseUrl && !localStorage.getItem(LS_VISION_BASE_URL)) {
+        saveVisionBaseUrl(creds.dashscopeBaseUrl)
+      }
+      if (creds.deepseekApiKey && !localStorage.getItem(LS_DEEPSEEK_API_KEY)) {
+        saveDeepseekApiKey(creds.deepseekApiKey)
+      }
+      if (creds.deepseekBaseUrl && !localStorage.getItem(LS_DEEPSEEK_BASE_URL)) {
+        saveDeepseekBaseUrl(creds.deepseekBaseUrl)
+      }
+      if (creds.textModel && !localStorage.getItem(LS_TEXT_MODEL)) {
+        saveTextModel(creds.textModel)
+      }
+      if (creds.visionModel && !localStorage.getItem(LS_VISION_MODEL)) {
+        saveVisionModel(creds.visionModel)
+      }
+    })
+  }, [])
+
   useEffect(() => {
     const unsubscribe = window.api.on(IPC.ANALYSIS_PROGRESS, (progress) => {
       const p = progress as AnalysisProgress
@@ -90,7 +128,6 @@ export default function RecordingPage(): JSX.Element {
     return unsubscribe
   }, [currentSessionId, navigate])
 
-  // Listen for screenshot taken events (show brief flash feedback)
   useEffect(() => {
     const unsubscribe = window.api.on(IPC.SCREENSHOT_TAKEN, () => {
       setScreenshotFlash(true)
@@ -100,14 +137,11 @@ export default function RecordingPage(): JSX.Element {
   }, [])
 
   async function handleStartClick(): Promise<void> {
+    if (!canStart) return
+    const goal = skillGoal.trim()
     if (audioOnly) {
-      // Audio-only: skip source selection, start recording directly
       setPageState('recording')
-      await startRecording({
-        title: title || undefined,
-        captureAudio: true,
-        audioOnly: true
-      })
+      await startRecording({ skillGoal: goal, captureAudio: true, audioOnly: true })
       return
     }
     const srcs = await window.api.invoke(IPC.GET_SOURCES) as ScreenSource[]
@@ -118,7 +152,7 @@ export default function RecordingPage(): JSX.Element {
   async function handleSourceSelect(source: ScreenSource): Promise<void> {
     setPageState('recording')
     await startRecording({
-      title: title || undefined,
+      skillGoal: skillGoal.trim(),
       sourceId: source.id,
       captureAudio: true
     })
@@ -130,11 +164,10 @@ export default function RecordingPage(): JSX.Element {
     setPageState('processing')
     setAnalysisProgress({ sessionId: result.sessionId, stage: 'extracting-frames', message: '准备分析...' })
 
-    const apiKey = llmApiKey
     const payload: StartAnalysisPayload = {
       sessionId: result.sessionId,
-      llmApiKey: apiKey,
-      whisperApiKey: whisperApiKey || apiKey,
+      llmApiKey: llmApiKey,
+      whisperApiKey: whisperApiKey || llmApiKey,
       funasrApiKey: dashscopeKey || undefined,
       ossAccessKey: ossAccessKey || undefined,
       ossSecretKey: ossSecretKey || undefined,
@@ -155,7 +188,12 @@ export default function RecordingPage(): JSX.Element {
   if (pageState === 'source-select') {
     return (
       <div className="recording-page">
-        <h2>选择录制范围</h2>
+        <div className="page-header">
+          <div className="page-header-text">
+            <h2 className="page-title">选择录制范围</h2>
+            <p className="page-subtitle">技能目标：{skillGoal}</p>
+          </div>
+        </div>
         <div className="source-grid">
           {sources.map((s) => (
             <button key={s.id} className="source-card" onClick={() => handleSourceSelect(s)}>
@@ -173,16 +211,19 @@ export default function RecordingPage(): JSX.Element {
     const elapsed = formatElapsed(elapsedMs)
     return (
       <div className={`recording-page recording-active${screenshotFlash ? ' screenshot-flash' : ''}`}>
-        <div className="recording-indicator">
-          <span className="rec-dot" />
-          <span className="rec-label">录制中</span>
+        <div className="recording-stage">
+          <div className="recording-indicator">
+            <span className="rec-dot" />
+            <span className="rec-label">录制中</span>
+          </div>
+          <p className="recording-goal">{skillGoal}</p>
+          <div className="elapsed-time">{elapsed}</div>
+          <button className="btn-stop" onClick={handleStopRecording}>停止录制</button>
+          {phase === 'stopping' && <p className="hint">正在保存录制文件...</p>}
+          <p className="hint">
+            按 <kbd>{navigator.platform.includes('Mac') ? '⌘⇧S' : 'Ctrl+Shift+S'}</kbd> 快速截屏
+          </p>
         </div>
-        <div className="elapsed-time">{elapsed}</div>
-        <button className="btn-stop" onClick={handleStopRecording}>停止录制</button>
-        {phase === 'stopping' && <p className="hint">正在保存录制文件...</p>}
-        <p className="hint">
-          按 <kbd>{navigator.platform.includes('Mac') ? '⌘⇧S' : 'Ctrl+Shift+S'}</kbd> 快速截屏
-        </p>
         {screenshotFlash && <div className="screenshot-toast">截图已保存 ✓</div>}
       </div>
     )
@@ -191,24 +232,35 @@ export default function RecordingPage(): JSX.Element {
   if (pageState === 'processing') {
     return (
       <div className="recording-page processing">
-        <h2>正在分析录制内容</h2>
-        <div className="progress-stage">{analysisProgress?.message ?? '准备中...'}</div>
-        {analysisProgress?.stageProgress !== undefined && (
-          <div className="progress-bar">
-            <div className="progress-fill" style={{ width: `${analysisProgress.stageProgress}%` }} />
-          </div>
-        )}
-        <p className="hint">分析完成后将自动跳转到流程文档页面</p>
+        <div className="processing-card">
+          <div className="processing-spinner" />
+          <h2 className="page-title" style={{ fontSize: '22px', marginBottom: '8px' }}>正在分析录制</h2>
+          <div className="progress-stage">{analysisProgress?.message ?? '准备中...'}</div>
+          {analysisProgress?.stageProgress !== undefined && (
+            <div className="progress-bar">
+              <div className="progress-fill" style={{ width: `${analysisProgress.stageProgress}%` }} />
+            </div>
+          )}
+          <p className="hint" style={{ marginTop: '16px' }}>
+            {hasTextLlm
+              ? '将依次生成原始 timeline → story.md，之后可在文档页创作 Skill'
+              : '将生成原始 timeline；未配置 AI 时跳过 story.md'}
+          </p>
+        </div>
       </div>
     )
   }
 
-  // Idle state
   return (
     <div className="recording-page">
       <div className="page-header">
-        <h2>新建录制</h2>
-        <button className="btn-icon" title="API 设置" onClick={() => setShowSettings(v => !v)}>⚙</button>
+        <div className="page-header-text">
+          <h2 className="page-title">新建技能录制</h2>
+          <p className="page-subtitle">先说明要打造什么技能，再录一遍操作并讲解——系统将按 timeline → story → Skill 的顺序帮你沉淀。</p>
+        </div>
+        <button className="btn-icon" title="API 设置" onClick={() => setShowSettings(v => !v)} aria-label="设置">
+          ⚙
+        </button>
       </div>
 
       {showSettings && (
@@ -217,181 +269,106 @@ export default function RecordingPage(): JSX.Element {
             <h3>基础模型</h3>
             <div className="form-row">
               <label>Anthropic API Key（Claude）</label>
-              <input
-                type="password"
-                placeholder="sk-ant-..."
-                value={llmApiKey}
-                onChange={(e) => saveLlmKey(e.target.value)}
-              />
+              <input type="password" placeholder="sk-ant-..." value={llmApiKey} onChange={(e) => saveLlmKey(e.target.value)} />
             </div>
             <div className="form-row">
               <label>OpenAI API Key（Whisper，留空则同上）</label>
-              <input
-                type="password"
-                placeholder="sk-..."
-                value={whisperApiKey}
-                onChange={(e) => saveWhisperKey(e.target.value)}
-              />
+              <input type="password" placeholder="sk-..." value={whisperApiKey} onChange={(e) => saveWhisperKey(e.target.value)} />
             </div>
           </div>
 
           <div className="settings-group">
-            <h3>阿里云 FunASR</h3>
-            <p className="settings-help">配置 DashScope 与 OSS 后，分析会优先走音频驱动路径。</p>
+            <h3>阿里云 DashScope</h3>
+            <p className="settings-help">配置 DashScope Key 后可用于 FunASR、视觉识图与文本生成（compatible-mode）。</p>
             <div className="form-row">
               <label>DashScope API Key</label>
-              <input
-                type="password"
-                placeholder="sk-..."
-                value={dashscopeKey}
-                onChange={(e) => saveDashscopeKey(e.target.value)}
-              />
+              <input type="password" placeholder="sk-..." value={dashscopeKey} onChange={(e) => saveDashscopeKey(e.target.value)} />
             </div>
             <div className="form-row">
+              <label>Compatible-mode Base URL</label>
+              <input type="text" placeholder={DEFAULT_VISION_BASE_URL} value={visionBaseUrl} onChange={(e) => saveVisionBaseUrl(e.target.value)} />
+            </div>
+            <div className="form-row">
+              <label>文本模型（story / skill）</label>
+              <input type="text" placeholder={DEFAULT_TEXT_MODEL} value={textModel} onChange={(e) => saveTextModel(e.target.value)} />
+            </div>
+            <div className="form-row">
+              <label>视觉模型（关键帧识图）</label>
+              <input type="text" placeholder={DEFAULT_VISION_MODEL} value={visionModel} onChange={(e) => saveVisionModel(e.target.value)} />
+            </div>
+          </div>
+
+          <div className="settings-group">
+            <h3>FunASR（可选 OSS）</h3>
+            <div className="form-row">
               <label>OSS Access Key</label>
-              <input
-                type="password"
-                placeholder="LTAI..."
-                value={ossAccessKey}
-                onChange={(e) => saveOssAccessKey(e.target.value)}
-              />
+              <input type="password" placeholder="LTAI..." value={ossAccessKey} onChange={(e) => saveOssAccessKey(e.target.value)} />
             </div>
             <div className="form-row">
               <label>OSS Secret Key</label>
-              <input
-                type="password"
-                placeholder="请输入 OSS Secret Key"
-                value={ossSecretKey}
-                onChange={(e) => saveOssSecretKey(e.target.value)}
-              />
+              <input type="password" value={ossSecretKey} onChange={(e) => saveOssSecretKey(e.target.value)} />
             </div>
             <div className="form-row">
               <label>OSS Bucket</label>
-              <input
-                type="text"
-                placeholder="your-bucket-name"
-                value={ossBucket}
-                onChange={(e) => saveOssBucket(e.target.value)}
-              />
+              <input type="text" value={ossBucket} onChange={(e) => saveOssBucket(e.target.value)} />
             </div>
             <div className="form-row">
               <label>OSS Region</label>
-              <input
-                type="text"
-                placeholder="oss-cn-hangzhou"
-                value={ossRegion}
-                onChange={(e) => saveOssRegion(e.target.value)}
-              />
+              <input type="text" placeholder="oss-cn-hangzhou" value={ossRegion} onChange={(e) => saveOssRegion(e.target.value)} />
             </div>
           </div>
 
           <div className="settings-group">
-            <h3>国内模型（DeepSeek / DashScope 视觉）</h3>
-            <p className="settings-help">
-              配置 DeepSeek 后，timeline / story / intent 将优先走 OpenAI-compatible 文本模型；配置视觉模型后，关键帧识图走 DashScope compatible-mode。
-            </p>
+            <h3>DeepSeek（可选）</h3>
             <div className="form-row">
               <label>DeepSeek API Key</label>
-              <input
-                type="password"
-                placeholder="sk-..."
-                value={deepseekApiKey}
-                onChange={(e) => saveDeepseekApiKey(e.target.value)}
-              />
+              <input type="password" value={deepseekApiKey} onChange={(e) => saveDeepseekApiKey(e.target.value)} />
             </div>
             <div className="form-row">
               <label>DeepSeek Base URL</label>
-              <input
-                type="text"
-                placeholder={DEFAULT_DEEPSEEK_BASE_URL}
-                value={deepseekBaseUrl}
-                onChange={(e) => saveDeepseekBaseUrl(e.target.value)}
-              />
-            </div>
-            <div className="form-row">
-              <label>文本模型（timeline / story / intent）</label>
-              <input
-                type="text"
-                placeholder={DEFAULT_TEXT_MODEL}
-                value={textModel}
-                onChange={(e) => saveTextModel(e.target.value)}
-              />
-            </div>
-            <div className="form-row">
-              <label>视觉模型（关键帧识图，复用上方 DashScope Key）</label>
-              <input
-                type="text"
-                placeholder={DEFAULT_VISION_MODEL}
-                value={visionModel}
-                onChange={(e) => saveVisionModel(e.target.value)}
-              />
-            </div>
-            <div className="form-row">
-              <label>DashScope 视觉 Base URL</label>
-              <input
-                type="text"
-                placeholder={DEFAULT_VISION_BASE_URL}
-                value={visionBaseUrl}
-                onChange={(e) => saveVisionBaseUrl(e.target.value)}
-              />
-            </div>
-          </div>
-
-          <div className="settings-group">
-            <h3>意图分析模型</h3>
-            <p className="settings-help">可选。留空时会直接把 transcript 段落映射为意图点。</p>
-            <div className="form-row">
-              <label>Intent LLM API Key</label>
-              <input
-                type="password"
-                placeholder="sk-ant-..."
-                value={intentLlmApiKey}
-                onChange={(e) => saveIntentLlmApiKey(e.target.value)}
-              />
-            </div>
-            <div className="form-row">
-              <label>Intent LLM Base URL</label>
-              <input
-                type="text"
-                placeholder="https://api.anthropic.com"
-                value={intentLlmBaseUrl}
-                onChange={(e) => saveIntentLlmBaseUrl(e.target.value)}
-              />
+              <input type="text" placeholder={DEFAULT_DEEPSEEK_BASE_URL} value={deepseekBaseUrl} onChange={(e) => saveDeepseekBaseUrl(e.target.value)} />
             </div>
           </div>
         </div>
       )}
 
-      <div className="form-row">
-        <label>录制标题（可选）</label>
-        <input
-          type="text"
-          placeholder="例：舟山政府数据下载"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-        />
-      </div>
-      <div className="form-row form-row-toggle">
-        <label>
-          <input
-            type="checkbox"
-            checked={audioOnly}
-            onChange={(e) => setAudioOnly(e.target.checked)}
+      <div className="hero-card">
+        <div className="form-row" style={{ marginBottom: '16px' }}>
+          <label>技能目标 <span className="required-mark">*</span></label>
+          <textarea
+            className="skill-goal-input"
+            placeholder="例：教新人如何从舟山政府数据平台下载月度报表并整理到 Excel"
+            value={skillGoal}
+            onChange={(e) => setSkillGoal(e.target.value)}
+            rows={3}
           />
-          &nbsp;仅录音（不录屏）
+          <p className="field-hint">描述你希望沉淀成「记忆技能」的业务场景与目标，填写后才能开始录制。</p>
+        </div>
+
+        <label className="toggle-card" htmlFor="audio-only-toggle">
+          <input id="audio-only-toggle" type="checkbox" checked={audioOnly} onChange={(e) => setAudioOnly(e.target.checked)} />
+          <div className="toggle-card-body">
+            <div className="toggle-card-title">仅录音（不录屏）</div>
+            <div className="toggle-card-desc">
+              适合口述流程 + 手动截图。录制时按{' '}
+              <kbd>{navigator.platform.includes('Mac') ? '⌘⇧S' : 'Ctrl+Shift+S'}</kbd>{' '}
+              随时截屏。
+            </div>
+          </div>
         </label>
-        {audioOnly && (
-          <p className="hint" style={{ margin: '4px 0 0' }}>
-            录制时按 <kbd>{navigator.platform.includes('Mac') ? '⌘⇧S' : 'Ctrl+Shift+S'}</kbd> 可随时快速截屏
-          </p>
-        )}
       </div>
+
       {error && <p className="error-msg">{error}</p>}
-      {!llmApiKey && !deepseekApiKey && (
-        <p className="warn-msg">⚠ 未配置 API Key，录制后将跳过 AI 分析。点击右上角 ⚙ 配置。</p>
+      {!hasTextLlm && (
+        <p className="warn-msg">未配置 AI Key：录制后仅生成原始 timeline，不会生成 story.md。可在 ⚙ 中配置 DashScope 或 DeepSeek。</p>
       )}
-      <button className="btn-primary" onClick={handleStartClick}>开始录制</button>
-      <p className="hint">录制开始后，请正常操作您的电脑。可边操作边口头讲解内容。</p>
+
+      <div className="cta-row">
+        <button className="btn-primary" onClick={handleStartClick} disabled={!canStart}>
+          开始录制
+        </button>
+        <p className="hint" style={{ margin: 0 }}>边操作边讲解，完成后自动生成 timeline{hasTextLlm ? ' 与 story' : ''}。</p>
+      </div>
     </div>
   )
 }

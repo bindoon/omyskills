@@ -178,13 +178,13 @@ export async function saveTimeline(timelinePath: string, content: string): Promi
 // ── Story generation (strong model) ──────────────────────────────────────────
 
 export async function generateStory(opts: {
-  sessionTitle: string
+  skillGoal: string
   durationMs: number
   storySignalLines: string[]
   rawTranscriptionLines: string[]
   config: LlmConfig
 }): Promise<string> {
-  const { sessionTitle, durationMs, storySignalLines, rawTranscriptionLines, config } = opts
+  const { skillGoal, durationMs, storySignalLines, rawTranscriptionLines, config } = opts
   const model = config.strongModel ?? DEFAULT_STRONG_MODEL
 
   const generatedAt = new Date().toISOString().slice(0, 10)
@@ -195,7 +195,7 @@ export async function generateStory(opts: {
   const userPrompt = `
 Convert the following workflow recording data into a structured procedure document (story.md).
 
-**Recording title**: ${sessionTitle}
+**Skill goal (user-defined before recording)**: ${skillGoal}
 **Duration**: ${durationLabel}
 **Generated**: ${generatedAt}
 
@@ -214,7 +214,7 @@ ${rawTranscriptionLines.length > 0 ? rawTranscriptionLines.join('\n') : '无'}
 
 ## 流程目标
 
-（一段话描述这个录制流程的整体业务目的，例如：从某系统下载数据 → 整理到 Excel → 发送邮件）
+（一段话描述技能目标：${skillGoal}。结合录制内容说明这个流程的整体业务目的）
 
 ---
 
@@ -282,14 +282,17 @@ export async function generateSkill(opts: {
   storySignalLines: string[]
   availableScreenshots: string[]
   config: LlmConfig
+  skillCreatorGuide?: string
 }): Promise<GenerateSkillResult> {
-  const { sessionTitle, durationMs, storyMarkdown, storySignalLines, availableScreenshots, config } = opts
+  const { sessionTitle, durationMs, storyMarkdown, storySignalLines, availableScreenshots, config, skillCreatorGuide } = opts
   const model = config.strongModel ?? DEFAULT_STRONG_MODEL
   const generatedAt = new Date().toISOString().slice(0, 10)
   const durationLabel = formatDuration(durationMs)
   const screenshotList = availableScreenshots.slice(0, MAX_SKILL_SCREENSHOTS)
 
-  const systemPrompt = `You are OMySkills, an AI that converts workflow recordings into executable enterprise Skills. Output must be precise, auditable, and suitable for automation runtimes. Use Chinese for human-readable text.`
+  const systemPrompt = skillCreatorGuide
+    ? `You are OMySkills Skill Creator. Follow the skill-creator specification below when packaging the output.\n\n${skillCreatorGuide}\n\nOutput must be precise, auditable, and suitable for automation runtimes. Use Chinese for human-readable text.`
+    : `You are OMySkills, an AI that converts workflow recordings into executable enterprise Skills. Output must be precise, auditable, and suitable for automation runtimes. Use Chinese for human-readable text.`
 
   const userPrompt = `
 Convert the following workflow recording into an executable Skill package (skill.md + skill.json).

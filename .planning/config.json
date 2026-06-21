@@ -1,0 +1,11 @@
+{
+  "workflow": {
+    "skip_discuss": true,
+    "research": false,
+    "commit_docs": false
+  },
+  "project": {
+    "code": "OMYS",
+    "title": "OMySkills"
+  }
+}

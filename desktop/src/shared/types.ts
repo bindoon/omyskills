@@ -132,6 +132,8 @@ export type AnalysisStage =
   | 'transcribing-audio'
   | 'analyzing-frames'
   | 'generating-timeline'
+  | 'generating-story'
+  | 'generating-skill'
   | 'complete'
   | 'error'
 
@@ -148,7 +150,7 @@ export interface AnalysisProgress {
 // ─── IPC Payload Types ───────────────────────────────────────────────────────
 
 export interface StartRecordingPayload {
-  title?: string
+  skillGoal: string          // required: what skill the user wants to create
   sourceId?: string       // desktopCapturer source ID (not required in audio-only mode)
   captureAudio: boolean
   audioOnly?: boolean     // skip video capture entirely
@@ -219,6 +221,34 @@ export interface SkillSpec {
 }
 
 // ─── IPC Payload Types (continued) ───────────────────────────────────────────
+
+export interface CreateSkillPayload {
+  sessionId: string
+  llmApiKey: string
+  whisperApiKey: string
+  llmBaseUrl?: string
+  whisperBaseUrl?: string
+  funasrApiKey?: string
+  ossAccessKey?: string
+  ossSecretKey?: string
+  ossBucket?: string
+  ossRegion?: string
+  intentLlmApiKey?: string
+  intentLlmBaseUrl?: string
+  deepseekApiKey?: string
+  deepseekBaseUrl?: string
+  textModel?: string
+  visionModel?: string
+  visionBaseUrl?: string
+}
+
+export interface StorySummary {
+  title: string
+  goal: string
+  stepCount: number
+  durationLabel: string
+  preview: string
+}
 
 export interface StartAnalysisPayload {
   sessionId: string
